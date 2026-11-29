@@ -82,6 +82,23 @@ st.markdown(
         margin: 8px 0 12px 0;
         box-shadow: 0 3px 10px rgba(29, 99, 220, 0.07);
     }
+    .wa-share-btn {
+        display: inline-block;
+        width: 100%;
+        text-align: center;
+        background: linear-gradient(135deg, #16A34A 0%, #15803D 100%);
+        color: #FFFFFF !important;
+        text-decoration: none;
+        padding: 12px 14px;
+        border-radius: 12px;
+        font-weight: 700;
+        font-size: 0.92rem;
+        box-shadow: 0 4px 12px rgba(22, 163, 74, 0.25);
+        margin-top: 14px;
+    }
+    .wa-share-btn:hover {
+        opacity: 0.92;
+    }
     .stButton > button[kind="primary"] {
         background: linear-gradient(135deg, #1D63DC 0%, #134074 100%);
         color: #FFFFFF;
@@ -163,7 +180,7 @@ def get_secret_or_env(key: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Data Fetching, Gemini AI Summary & WhatsApp Alerts (CallMeBot Free)
+# Data Fetching, Gemini AI Summary & 1-Click WhatsApp Share Link
 # ---------------------------------------------------------------------------
 @st.cache_data(ttl=5)
 def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
@@ -262,43 +279,28 @@ def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, ap
         return f"Gemini summary unavailable: {exc}"
 
 
-def send_whatsapp_callmebot(phone: str, apikey: str, text: str) -> tuple[bool, str]:
-    phone = phone.strip().replace("+", "").replace(" ", "")
-    apikey = apikey.strip()
-    if not phone or not apikey:
-        return False, "Enter your WhatsApp Number (with country code, e.g. 9198...) and CallMeBot API Key in the sidebar."
-    try:
-        encoded = urllib.parse.quote(text)
-        url = f"https://api.callmebot.com/whatsapp.php?phone={phone}&text={encoded}&apikey={apikey}"
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            body = resp.read().decode("utf-8", errors="ignore")
-        if resp.status == 200:
-            return True, "WhatsApp alert sent!"
-        return False, f"CallMeBot error: {body}"
-    except Exception as exc:
-        return False, f"WhatsApp send failed: {exc}"
-
-
-def format_whatsapp_alert(label: str, ticker: str, interval: str, last_price: float, smc: dict) -> str:
+def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price: float, smc: dict) -> str:
     setup = smc["setup"]
-    if not setup:
-        return (
-            f"BluePeak SMC Update: {label} ({ticker} | {interval})\n"
-            f"Price: {last_price:,.2f} | Flow: {smc['trend']} | Zone: {smc['zone']}\n"
-            f"Status: No ready trade setup yet."
+    if setup:
+        text = (
+            f"📊 *SMC Trade Setup: {label}* ({ticker} | {interval})\n"
+            f"🎯 Signal: *{setup['direction']}* ({setup['score']}/5 Confluence)\n"
+            f"📌 Basis: {setup['basis']}\n"
+            f"💰 Live Price: {last_price:,.2f}\n"
+            f"✅ Entry: *{setup['entry']:,.2f}*\n"
+            f"🛑 Stop-Loss: *{setup['sl']:,.2f}*\n"
+            f"🎯 Target 1: *{setup['tp1']:,.2f}*\n"
+            f"🎯 Target 2: *{setup['tp2']:,.2f}*\n"
+            f"⚖️ R:R = {setup['rr']} : 1"
         )
-    return (
-        f"TRADE READY ALERT: {label} ({ticker} | {interval})\n"
-        f"Signal: {setup['direction']} ({setup['score']}/5 Confluence)\n"
-        f"Basis: {setup['basis']}\n"
-        f"Current Price: {last_price:,.2f}\n"
-        f"ENTRY: {setup['entry']:,.2f}\n"
-        f"STOP LOSS: {setup['sl']:,.2f}\n"
-        f"TARGET 1: {setup['tp1']:,.2f}\n"
-        f"TARGET 2: {setup['tp2']:,.2f}\n"
-        f"R:R = {setup['rr']} : 1"
-    )
+    else:
+        text = (
+            f"📊 *SMC Market Update: {label}* ({ticker} | {interval})\n"
+            f"💰 Price: {last_price:,.2f}\n"
+            f"📈 Order Flow: {smc['trend']} | Zone: {smc['zone']}\n"
+            f"⏳ Waiting for clean OB/FVG setup."
+        )
+    return f"https://wa.me/?text={urllib.parse.quote(text)}"
 
 
 # ---------------------------------------------------------------------------
@@ -342,7 +344,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             mit = bool((df["High"].iloc[i + 1 :] >= l2).any()) if i + 1 < len(df) else False
             fvgs.append({"type": "Bearish FVG", "start": df.index[i - 2], "end": df.index[-1], "bottom": hc, "top": l2, "ce": (hc + l2) / 2.0, "mitigated": mit})
 
-    # 2. Order Flow (BOS & CHoCH)
+    # 2. Order Flow (BOS & CHoCH) with Origin Time for Drawing Lines
     structure_events = []
     trend = "Neutral"
     last_sh = swing_highs[0] if swing_highs else None
@@ -359,12 +361,26 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         if last_sh and c > last_sh["price"] and i > last_sh["pos"]:
             lbl = "CHoCH" if trend == "Bearish" else "BOS"
             trend = "Bullish"
-            structure_events.append({"pos": i, "time": df.index[i], "price": last_sh["price"], "direction": "Bullish", "label": lbl})
+            structure_events.append({
+                "pos": i,
+                "origin_time": last_sh["time"],
+                "time": df.index[i],
+                "price": last_sh["price"],
+                "direction": "Bullish",
+                "label": lbl,
+            })
             last_sh = None
         elif last_sl and c < last_sl["price"] and i > last_sl["pos"]:
             lbl = "CHoCH" if trend == "Bullish" else "BOS"
             trend = "Bearish"
-            structure_events.append({"pos": i, "time": df.index[i], "price": last_sl["price"], "direction": "Bearish", "label": lbl})
+            structure_events.append({
+                "pos": i,
+                "origin_time": last_sl["time"],
+                "time": df.index[i],
+                "price": last_sl["price"],
+                "direction": "Bearish",
+                "label": lbl,
+            })
             last_sl = None
 
     # 3. Order Blocks (OB)
@@ -385,7 +401,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
                 mit = bool((df["High"].iloc[pos + 1 :] > float(row["High"])).any()) if pos + 1 < len(df) else False
                 order_blocks.append({"type": "Bearish OB", "start": cands.index[-1], "end": df.index[-1], "bottom": float(row["Low"]), "top": float(row["High"]), "mitigated": mit})
 
-    # 4. Liquidity Sweeps & Inducement
+    # 4. Liquidity Sweeps & Inducement (IDM)
     sweeps = []
     for sh in swing_highs[-6:]:
         after = df.iloc[sh["pos"] + 1 : min(len(df), sh["pos"] + 35)]
@@ -402,13 +418,23 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
     if len(swing_lows) >= 2 and trend == "Bullish":
         minor_sl = swing_lows[-1]
         after = df.iloc[minor_sl["pos"] + 1 :]
-        if not after.empty and (after["Low"] < minor_sl["price"]).any():
-            inducements.append({"type": "IDM Swept", "time": minor_sl["time"], "price": minor_sl["price"]})
+        sweep_time = after[after["Low"] < minor_sl["price"]].index[0] if not after.empty and (after["Low"] < minor_sl["price"]).any() else df.index[-1]
+        inducements.append({
+            "type": "Bullish IDM",
+            "start": minor_sl["time"],
+            "end": sweep_time,
+            "price": minor_sl["price"],
+        })
     if len(swing_highs) >= 2 and trend == "Bearish":
         minor_sh = swing_highs[-1]
         after = df.iloc[minor_sh["pos"] + 1 :]
-        if not after.empty and (after["High"] > minor_sh["price"]).any():
-            inducements.append({"type": "IDM Swept", "time": minor_sh["time"], "price": minor_sh["price"]})
+        sweep_time = after[after["High"] > minor_sh["price"]].index[0] if not after.empty and (after["High"] > minor_sh["price"]).any() else df.index[-1]
+        inducements.append({
+            "type": "Bearish IDM",
+            "start": minor_sh["time"],
+            "end": sweep_time,
+            "price": minor_sh["price"],
+        })
 
     # 5. Dealing Range & Confluence Setup
     recent_high = float(df["High"].tail(60).max())
@@ -504,16 +530,26 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "equilibrium": equilibrium,
         "fvgs": fvgs,
         "order_blocks": order_blocks,
+        "structure_events": structure_events,
         "sweeps": sweeps,
+        "inducements": inducements,
         "checks": checks,
         "setup": setup,
     }
 
 
 # ---------------------------------------------------------------------------
-# Crystal-Clear, High-Visibility Plotly Chart
+# Auto-Annotated Crystal-Clear SMC Chart (OB, FVG, BOS, CHoCH, IDM, Entry/SL/TP)
 # ---------------------------------------------------------------------------
-def build_clear_chart(smc: dict, label: str, candle_count: int, show_ob: bool, show_fvg: bool, show_sweeps: bool) -> go.Figure:
+def build_clear_chart(
+    smc: dict,
+    label: str,
+    candle_count: int,
+    show_ob: bool,
+    show_fvg: bool,
+    show_sweeps: bool,
+    show_structure: bool,
+) -> go.Figure:
     df = smc["df"].tail(candle_count)
     x_start, x_end = df.index[0], df.index[-1]
 
@@ -538,21 +574,73 @@ def build_clear_chart(smc: dict, label: str, candle_count: int, show_ob: bool, s
         vol_colors = ["rgba(0, 168, 107, 0.35)" if c >= o else "rgba(225, 29, 72, 0.35)" for c, o in zip(df["Close"], df["Open"])]
         fig.add_trace(go.Bar(x=df.index, y=df["Volume"], marker_color=vol_colors, name="Volume"), row=2, col=1)
 
+    # 1. Order Block Boxes + Direct Labels
     if show_ob:
-        # Plot only the 2 clearest unmitigated Order Blocks so candles stay unobstructed
         for ob in [o for o in smc["order_blocks"] if not o["mitigated"]][-2:]:
             sx = max(ob["start"], x_start)
-            col = "rgba(0, 168, 107, 0.14)" if "Bullish" in ob["type"] else "rgba(225, 29, 72, 0.14)"
-            border = "#00875A" if "Bullish" in ob["type"] else "#D92D20"
-            fig.add_shape(type="rect", x0=sx, x1=x_end, y0=ob["bottom"], y1=ob["top"], fillcolor=col, line=dict(color=border, width=1.3), row=1, col=1)
+            is_bull = "Bullish" in ob["type"]
+            col = "rgba(0, 168, 107, 0.15)" if is_bull else "rgba(225, 29, 72, 0.15)"
+            border = "#00875A" if is_bull else "#D92D20"
+            fig.add_shape(type="rect", x0=sx, x1=x_end, y0=ob["bottom"], y1=ob["top"], fillcolor=col, line=dict(color=border, width=1.4), row=1, col=1)
+            fig.add_annotation(
+                x=sx, y=ob["top"] if is_bull else ob["bottom"],
+                text=f" {ob['type']} ", showarrow=False, xanchor="left",
+                yanchor="bottom" if is_bull else "top",
+                font=dict(color=border, size=11), bgcolor="rgba(255,255,255,0.85)",
+                row=1, col=1,
+            )
 
+    # 2. Fair Value Gap (FVG) Boxes + Direct Labels
     if show_fvg:
         for fvg in [f for f in smc["fvgs"] if not f["mitigated"]][-2:]:
             sx = max(fvg["start"], x_start)
-            col = "rgba(29, 99, 220, 0.13)" if "Bullish" in fvg["type"] else "rgba(245, 158, 11, 0.14)"
-            fig.add_shape(type="rect", x0=sx, x1=x_end, y0=fvg["bottom"], y1=fvg["top"], fillcolor=col, line=dict(width=0), row=1, col=1)
+            is_bull = "Bullish" in fvg["type"]
+            col = "rgba(29, 99, 220, 0.14)" if is_bull else "rgba(245, 158, 11, 0.15)"
+            txt_col = "#1D63DC" if is_bull else "#B45309"
+            fig.add_shape(type="rect", x0=sx, x1=x_end, y0=fvg["bottom"], y1=fvg["top"], fillcolor=col, line=dict(color=txt_col, width=0.8, dash="dot"), row=1, col=1)
+            fig.add_annotation(
+                x=sx, y=fvg["ce"],
+                text=f" {fvg['type']} ", showarrow=False, xanchor="left",
+                font=dict(color=txt_col, size=11), bgcolor="rgba(255,255,255,0.8)",
+                row=1, col=1,
+            )
 
+    # 3. Auto-Drawn BOS & CHoCH Horizontal Lines
+    if show_structure:
+        visible_events = [e for e in smc["structure_events"] if e["time"] >= x_start][-4:]
+        for ev in visible_events:
+            sx = max(ev["origin_time"], x_start)
+            line_col = "#1D63DC" if ev["label"] == "BOS" else "#7C3AED"
+            fig.add_shape(
+                type="line", x0=sx, x1=ev["time"], y0=ev["price"], y1=ev["price"],
+                line=dict(color=line_col, width=1.8, dash="dash"),
+                row=1, col=1,
+            )
+            fig.add_annotation(
+                x=ev["time"], y=ev["price"],
+                text=f" {ev['label']} ", showarrow=False, xanchor="right",
+                yanchor="bottom" if ev["direction"] == "Bullish" else "top",
+                font=dict(color="#FFFFFF", size=10), bgcolor=line_col,
+                row=1, col=1,
+            )
+
+    # 4. Auto-Drawn Inducement (IDM) Line & Fake Breakout Sweep Markers
     if show_sweeps:
+        for idm in smc["inducements"][-2:]:
+            sx = max(idm["start"], x_start)
+            ex = max(idm["end"], sx)
+            fig.add_shape(
+                type="line", x0=sx, x1=ex, y0=idm["price"], y1=idm["price"],
+                line=dict(color="#D97706", width=1.6, dash="dot"),
+                row=1, col=1,
+            )
+            fig.add_annotation(
+                x=sx, y=idm["price"],
+                text=" IDM ", showarrow=False, xanchor="left", yanchor="top",
+                font=dict(color="#FFFFFF", size=10), bgcolor="#D97706",
+                row=1, col=1,
+            )
+
         recent_sweeps = [s for s in smc["sweeps"] if s["time"] >= x_start][-3:]
         if recent_sweeps:
             fig.add_trace(
@@ -570,6 +658,7 @@ def build_clear_chart(smc: dict, label: str, candle_count: int, show_ob: bool, s
                 col=1,
             )
 
+    # 5. Entry, Stop-Loss, TP1 & TP2 Lines
     setup = smc["setup"]
     if setup:
         fig.add_hline(
@@ -624,14 +713,12 @@ if "active_label" not in st.session_state:
     st.session_state.active_label = "Nifty 50"
 if "active_ticker" not in st.session_state:
     st.session_state.active_ticker = "^NSEI"
-if "last_alert_key" not in st.session_state:
-    st.session_state.last_alert_key = ""
 
 st.markdown(
     """
     <div class="hero-banner">
         <p class="hero-title">💎 BluePeak SMC &amp; AI Terminal</p>
-        <div class="hero-sub">Crystal-Clear Candlestick Charts • Order Flow &amp; SMC Entries • Gemini AI Tenglish News • WhatsApp Trade Alerts</div>
+        <div class="hero-sub">Auto-Drawn BOS / CHoCH / IDM / OB / FVG Lines • Gemini AI Tenglish News • 1-Click WhatsApp Share</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -661,15 +748,16 @@ period_map = {"1m": "1d", "5m": "5d", "15m": "1mo", "1h": "3mo"}
 period = period_map[interval]
 
 with st.sidebar:
-    st.header("⚙️ Chart, AI & WhatsApp Settings")
+    st.header("⚙️ Chart & AI Settings")
     candle_count = st.slider("Candles Visible (Zoom)", 30, 100, 50, 5)
     swing_lookback = st.slider("Swing Sensitivity", 3, 10, 5)
     rr_min = st.slider("Minimum R:R (Target 1)", 1.5, 4.0, 2.0, 0.5)
     atr_mult = st.slider("Stop-Loss ATR Buffer", 0.05, 0.50, 0.15, 0.05)
 
-    show_ob = st.checkbox("Show Order Blocks", value=True)
-    show_fvg = st.checkbox("Show Fair Value Gaps", value=True)
-    show_sweeps = st.checkbox("Show Fake Breakouts", value=True)
+    show_ob = st.checkbox("Show Order Blocks (OB)", value=True)
+    show_fvg = st.checkbox("Show Fair Value Gaps (FVG)", value=True)
+    show_structure = st.checkbox("Show BOS / CHoCH Lines", value=True)
+    show_sweeps = st.checkbox("Show IDM & Fake Breakouts", value=True)
 
     st.divider()
     st.subheader("💰 Position Size Calculator")
@@ -681,12 +769,6 @@ with st.sidebar:
     feed_choice = st.selectbox("News Feed", list(DEFAULT_RSS_FEEDS.keys()))
     news_lang = st.selectbox("AI Summary Language", ["Tenglish (Telugu + English)", "English"])
     gemini_key = st.text_input("Gemini Free API Key", type="password", value=get_secret_or_env("GEMINI_API_KEY"))
-
-    st.divider()
-    st.subheader("📲 WhatsApp Alerts (CallMeBot)")
-    wa_phone = st.text_input("WhatsApp Number (e.g. 9198...)", value=get_secret_or_env("WHATSAPP_PHONE"))
-    wa_apikey = st.text_input("CallMeBot API Key", type="password", value=get_secret_or_env("CALLMEBOT_API_KEY"))
-    auto_wa = st.checkbox("Auto-Send WhatsApp when Ready (Score >= 4/5)", value=False)
 
 
 def render_live_terminal() -> None:
@@ -709,6 +791,8 @@ def render_live_terminal() -> None:
     m4.metric("Live Sync", dt.datetime.now().strftime("%H:%M:%S"))
 
     setup = smc["setup"]
+    wa_url = build_whatsapp_share_url(label, ticker, interval, last_price, smc)
+
     if setup:
         risk_per_unit = max(abs(setup["entry"] - setup["sl"]), 0.01)
         risk_amount = capital * (risk_pct / 100.0)
@@ -721,7 +805,7 @@ def render_live_terminal() -> None:
             unsafe_allow_html=True,
         )
 
-        col_metrics, col_wa = st.columns([4.2, 1.1])
+        col_metrics, col_wa = st.columns([4.2, 1.2])
         with col_metrics:
             s1, s2, s3, s4, s5 = st.columns(5)
             s1.metric("Entry Price", f"{setup['entry']:,.2f}")
@@ -730,33 +814,25 @@ def render_live_terminal() -> None:
             s4.metric("Target 2", f"{setup['tp2']:,.2f}")
             s5.metric("Reward : Risk", f"{setup['rr']} : 1")
         with col_wa:
-            st.write("")
-            if st.button("📲 Send WhatsApp", use_container_width=True, type="primary"):
-                wa_text = format_whatsapp_alert(label, ticker, interval, last_price, smc)
-                ok, msg = send_whatsapp_callmebot(wa_phone, wa_apikey, wa_text)
-                if ok:
-                    st.success(msg)
-                else:
-                    st.error(msg)
-
-        # Auto-send WhatsApp once per unique ready setup
-        alert_sig = f"{ticker}_{interval}_{setup['direction']}_{setup['entry']}"
-        if auto_wa and setup["score"] >= 4 and st.session_state.last_alert_key != alert_sig:
-            wa_text = format_whatsapp_alert(label, ticker, interval, last_price, smc)
-            ok, _ = send_whatsapp_callmebot(wa_phone, wa_apikey, wa_text)
-            if ok:
-                st.session_state.last_alert_key = alert_sig
-                st.toast(f"WhatsApp Trade Alert sent for {label}!", icon="📲")
+            st.markdown(
+                f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>',
+                unsafe_allow_html=True,
+            )
     else:
-        st.info("⏳ No clean Order Block or FVG setup right now. Wait for a Liquidity Sweep or Break of Structure.")
+        col_info, col_wa = st.columns([4.2, 1.2])
+        with col_info:
+            st.info("⏳ No clean Order Block or FVG setup right now. Wait for a Liquidity Sweep or Break of Structure.")
+        with col_wa:
+            st.markdown(
+                f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>',
+                unsafe_allow_html=True,
+            )
 
-    # Pre-Trade Readiness Checklist
     chk_cols = st.columns(4)
     for idx, (cname, passed) in enumerate(smc["checks"].items()):
         chk_cols[idx].write(f"{'✅' if passed else '⏳'} **{cname}**")
 
-    # Crystal-Clear Zoomed Chart
-    fig = build_clear_chart(smc, label, candle_count, show_ob, show_fvg, show_sweeps)
+    fig = build_clear_chart(smc, label, candle_count, show_ob, show_fvg, show_sweeps, show_structure)
     st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": True})
 
 
