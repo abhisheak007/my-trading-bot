@@ -266,15 +266,24 @@ def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, ap
             f"Summarize the main market drivers and overall short-term bias (Bullish, Bearish, or Neutral) "
             f"for {ticker} in 3 short bullet points based strictly on these headlines:\n{headlines}"
         )
-        endpoint = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-2.0-flash:generateContent?key={api_key}"
-        )
         payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-        req = urllib.request.Request(endpoint, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        last_err = ""
+        for model_id in ("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
+            try:
+                endpoint = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model_id}:generateContent?key={api_key.strip()}"
+                )
+                req = urllib.request.Request(
+                    endpoint, data=payload, headers={"Content-Type": "application/json"}, method="POST"
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            except Exception as err:
+                last_err = str(err)
+                continue
+        return f"Gemini summary unavailable: {last_err}"
     except Exception as exc:
         return f"Gemini summary unavailable: {exc}"
 
