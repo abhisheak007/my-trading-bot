@@ -186,19 +186,36 @@ CORE_MARKETS = {
     "Bitcoin": "BTC-USD",
 }
 
-BINARY_ASSETS = {
-    "EUR/USD": "EURUSD=X",
-    "GBP/USD": "GBPUSD=X",
-    "USD/JPY": "USDJPY=X",
-    "USD/MXN": "MXN=X",
-    "AUD/USD": "AUDUSD=X",
-    "USD/CAD": "USDCAD=X",
-    "EUR/JPY": "EURJPY=X",
-    "GBP/JPY": "GBPJPY=X",
-    "XAU/USD": "GC=F",
-    "Silver": "SI=F",
-    "BTC/USD": "BTC-USD",
-    "ETH/USD": "ETH-USD",
+BINARY_ASSETS_BY_CAT = {
+    "Forex (29 Pairs)": {
+        "EUR/USD": "EURUSD=X", "GBP/USD": "GBPUSD=X", "USD/JPY": "USDJPY=X",
+        "AUD/USD": "AUDUSD=X", "USD/CAD": "USDCAD=X", "USD/CHF": "USDCHF=X",
+        "NZD/USD": "NZDUSD=X", "EUR/GBP": "EURGBP=X", "EUR/JPY": "EURJPY=X",
+        "GBP/JPY": "GBPJPY=X", "AUD/JPY": "AUDJPY=X", "CAD/JPY": "CADJPY=X",
+        "CHF/JPY": "CHFJPY=X", "NZD/JPY": "NZDJPY=X", "EUR/AUD": "EURAUD=X",
+        "EUR/CAD": "EURCAD=X", "EUR/CHF": "EURCHF=X", "EUR/NZD": "EURNZD=X",
+        "GBP/AUD": "GBPAUD=X", "GBP/CAD": "GBPCAD=X", "GBP/CHF": "GBPCHF=X",
+        "GBP/NZD": "GBPNZD=X", "AUD/CAD": "AUDCAD=X", "AUD/CHF": "AUDCHF=X",
+        "AUD/NZD": "AUDNZD=X", "USD/MXN": "MXN=X", "USD/ZAR": "ZAR=X",
+        "USD/SGD": "SGD=X", "USD/INR": "INR=X",
+    },
+    "Cryptocurrencies (8)": {
+        "BTC/USD": "BTC-USD", "ETH/USD": "ETH-USD", "LTC/USD": "LTC-USD",
+        "XRP/USD": "XRP-USD", "SOL/USD": "SOL-USD", "BNB/USD": "BNB-USD",
+        "DOGE/USD": "DOGE-USD", "ADA/USD": "ADA-USD",
+    },
+    "Global Indices (15)": {
+        "S&P 500": "^GSPC", "Dow Jones": "^DJI", "NASDAQ 100": "^NDX",
+        "FTSE 100": "^FTSE", "DAX (Germany)": "^GDAXI", "CAC 40 (France)": "^FCHI",
+        "Euro Stoxx 50": "^STOXX50E", "Nikkei 225": "^N225", "Hang Seng": "^HSI",
+        "Nifty 50": "^NSEI", "Bank Nifty": "^NSEBANK", "Sensex": "^BSESN",
+        "ASX 200": "^AXJO", "SMI (Switzerland)": "^SSMI", "KOSPI": "^KS11",
+    },
+    "Commodities (6)": {
+        "Gold (XAU/USD)": "GC=F", "Silver (XAG/USD)": "SI=F",
+        "Crude Oil (WTI)": "CL=F", "Brent Crude Oil": "BZ=F",
+        "Natural Gas": "NG=F", "Copper": "HG=F",
+    },
 }
 
 GLOBAL_DERIVATIVES_CATALOG = {
@@ -863,10 +880,31 @@ def detect_binary_psychology(df: pd.DataFrame) -> dict:
                 elif c_last < o_last and c_m2 < o_m2 and body_last > b_prev * 1.15 and upper_w <= rng_last * 0.10 and (c_last - snr_low) > atr_val * 0.5:
                     shorts_signal = "Expanding Momentum PUT"
 
+    # 8. Masterclass Psychology (yrwx26z5atI): Tailless Strength, Spinning Top Context & Abnormal 3x Hammer Guard
+    masterclass_candle = "Normal"
+    is_abnormal_wick = False
+    if body_last > 0:
+        max_wick = max(upper_w, lower_w)
+        if max_wick >= body_last * 3.0:
+            is_abnormal_wick = True
+            masterclass_candle = "Abnormal 3x+ Wick Hammer (AVOID)"
+        elif abs(upper_w - lower_w) <= rng_last * 0.15 and upper_w >= body_last * 0.7 and lower_w >= body_last * 0.7:
+            masterclass_candle = "Spinning Top (Cont. in Trend / Rev. in Range)"
+        elif c_last > o_last and lower_w <= rng_last * 0.06 and upper_w <= body_last * 0.6:
+            masterclass_candle = "Bullish Tailless (Strong CALL)"
+        elif c_last < o_last and upper_w <= rng_last * 0.06 and lower_w <= body_last * 0.6:
+            masterclass_candle = "Bearish Tailless (Strong PUT)"
+        elif c_last > o_last and upper_w <= rng_last * 0.06 and lower_w > body_last * 0.4:
+            masterclass_candle = "Bullish Headless (Weaker)"
+        elif c_last < o_last and lower_w <= rng_last * 0.06 and upper_w > body_last * 0.4:
+            masterclass_candle = "Bearish Headless (Weaker)"
+
     return {
         "market_type": market_type,
         "market_ok": market_ok,
         "is_exhaustion": is_exhaustion,
+        "is_abnormal_wick": is_abnormal_wick,
+        "masterclass_candle": masterclass_candle,
         "doji_signal": doji_signal,
         "doji_high": round(doji_high, 5) if doji_high is not None else None,
         "doji_low": round(doji_low, 5) if doji_low is not None else None,
@@ -1317,6 +1355,13 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         put_score += 2
         put_reasons.append(bin_psych["shorts_signal"])
 
+    if "Bullish Tailless" in bin_psych.get("masterclass_candle", ""):
+        call_score += 1
+        call_reasons.append("Bullish Tailless")
+    elif "Bearish Tailless" in bin_psych.get("masterclass_candle", ""):
+        put_score += 1
+        put_reasons.append("Bearish Tailless")
+
     if not bin_psych["market_ok"]:
         binary_signal = {
             "call_put": "AVOID / WAIT — Stuck Choppy Market (R-G-R-G)",
@@ -1332,6 +1377,14 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "confidence": 1,
             "entry_trigger": "Abnormally big shaved candle signals exhaustion / reversal risk",
             "reasons": ["Buyer/Seller Exhaustion Candle"],
+        }
+    elif bin_psych.get("is_abnormal_wick"):
+        binary_signal = {
+            "call_put": "AVOID / WAIT — Abnormal 3x+ Wick Hammer",
+            "side": "WAIT",
+            "confidence": 1,
+            "entry_trigger": "Excessive 3x+ wicks indicate unstable price action (Stay Away)",
+            "reasons": ["Abnormal 3x+ Wick Hammer"],
         }
     elif call_score >= 3 and call_score > put_score:
         binary_signal = {
@@ -1376,6 +1429,50 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "checks": checks,
         "setup": setup,
     }
+
+
+def to_tradingview_symbol(ticker: str) -> str:
+    if ticker.endswith("=X"):
+        pair = ticker.replace("=X", "")
+        if len(pair) == 3:
+            pair = "USD" + pair
+        return f"FX:{pair}"
+    if ticker.endswith("-USD"):
+        return f"BINANCE:{ticker.replace('-USD', 'USDT')}"
+    mapping = {
+        "GC=F": "OANDA:XAUUSD", "SI=F": "OANDA:XAGUSD", "CL=F": "NYMEX:CL1!",
+        "BZ=F": "ICEEUR:BRN1!", "NG=F": "NYMEX:NG1!", "HG=F": "COMEX:HG1!",
+        "^GSPC": "SP:SPX", "^DJI": "DJ:DJI", "^NDX": "NASDAQ:NDX",
+        "^FTSE": "TVC:UKX", "^GDAXI": "XETR:DAX", "^FCHI": "EURONEXT:PX1",
+        "^N225": "TVC:NI225", "^HSI": "HSI:HSI", "^NSEI": "NSE:NIFTY",
+        "^NSEBANK": "NSE:BANKNIFTY", "^BSESN": "BSE:SENSEX",
+    }
+    return mapping.get(ticker, ticker.replace(".NS", ""))
+
+
+def render_tradingview_live_widget(ticker: str, is_mobile: bool) -> None:
+    tv_sym = to_tradingview_symbol(ticker)
+    h = 460 if is_mobile else 620
+    widget_html = f"""
+    <div class="tradingview-widget-container" style="height:{h}px;width:100%;">
+      <div id="tv_live_box" style="height:{h}px;width:100%;"></div>
+      <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+      <script type="text/javascript">
+      new TradingView.widget({{
+        "autosize": true,
+        "symbol": "{tv_sym}",
+        "interval": "1",
+        "timezone": "Asia/Kolkata",
+        "theme": "light",
+        "style": "1",
+        "locale": "en",
+        "allow_symbol_change": true,
+        "container_id": "tv_live_box"
+      }});
+      </script>
+    </div>
+    """
+    components.html(widget_html, height=h + 10, scrolling=False)
 
 
 # ---------------------------------------------------------------------------
@@ -1626,6 +1723,7 @@ def render_tradingview_chart(
             barSpacing: 11,
             minBarSpacing: 4,
           }},
+          kineticScroll: {{ touch: true, mouse: true }},
           handleScroll: {{ mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }},
           handleScale: {{ axisPressedMouseMove: true, mouseWheel: true, pinch: true }},
         }});
@@ -2091,29 +2189,23 @@ if app_mode == "📈 Stocks & SMC Terminal":
 elif app_mode == "⚡ Binary Trading (1m Expiry)":
     st.subheader("⚡ Binary Trading — 1-Minute Candle & 1-Minute Expiry")
 
-    # Quick Binary Asset Buttons (Forex + Metals + Crypto)
-    per_row = 4 if is_mobile else 6
-    asset_items = list(BINARY_ASSETS.items())
-    for start in range(0, len(asset_items), per_row):
-        cols = st.columns(per_row)
-        for idx, (b_name, b_ticker) in enumerate(asset_items[start : start + per_row]):
-            btn_type = "primary" if st.session_state.binary_ticker == b_ticker else "secondary"
-            if cols[idx].button(b_name, key=f"bin_{b_ticker}", use_container_width=True, type=btn_type):
-                st.session_state.binary_label = b_name
-                st.session_state.binary_ticker = b_ticker
-                st.session_state.ai_binary_verdict = ""
-                st.rerun()
+    bc1, bc2, bc3, bc4 = st.columns([1.6, 1.8, 1.4, 1.0])
+    bin_cats = list(BINARY_ASSETS_BY_CAT.keys())
+    sel_bin_cat = bc1.selectbox("Binary Category", bin_cats)
+    bin_dict = BINARY_ASSETS_BY_CAT[sel_bin_cat]
+    sel_bin_name = bc2.selectbox("Select Binary Asset", list(bin_dict.keys()))
+    chart_engine = bc3.radio("Chart Engine", ["⚡ Abhi SMC Chart", "📺 TradingView 60fps Live"], horizontal=True, label_visibility="collapsed")
+    with bc4:
+        if st.button("🔄 Refresh 1m", use_container_width=True):
+            st.cache_data.clear()
 
-    b_custom_col, b_ref_col = st.columns([2, 1])
-    custom_bin = b_custom_col.text_input("Custom Binary Pair (Yahoo Symbol)", placeholder="e.g. NZDUSD=X or SOL-USD").strip().upper()
-    if custom_bin and custom_bin != st.session_state.binary_ticker:
+    st.session_state.binary_label = sel_bin_name
+    st.session_state.binary_ticker = bin_dict[sel_bin_name]
+
+    custom_bin = st.text_input("Or Type Any Custom Symbol (Yahoo)", placeholder="e.g. NZDUSD=X, SOL-USD, ^GDAXI").strip().upper()
+    if custom_bin:
         st.session_state.binary_label = custom_bin
         st.session_state.binary_ticker = custom_bin
-        st.session_state.ai_binary_verdict = ""
-    with b_ref_col:
-        st.write("")
-        if st.button("🔄 Refresh 1m Feed", use_container_width=True):
-            st.cache_data.clear()
 
     def render_binary_terminal() -> None:
         ticker = st.session_state.binary_ticker
@@ -2167,7 +2259,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
         ex_text = "⚠️ Exhaustion Candle (Avoid Continuation!)" if bp["is_exhaustion"] else "✅ Normal Candle Size"
         st.markdown(
             f"<div class='pa-card'><b>📊 1m Price Action &amp; Psychology:</b> <b>{pa['signal']}</b> ({pa['pattern']})<br>"
-            f"🧭 <b>Market Type:</b> {bp['market_type']} &nbsp;|&nbsp; 🕯️ <b>Doji:</b> {bp['doji_signal']} &nbsp;|&nbsp; 🎯 <b>Pattern:</b> {bp['sureshot']}<br>🔄 <b>FFLC:</b> {bp['fflc_signal']} &nbsp;|&nbsp; 2️⃣ <b>2nd Candle:</b> {bp['second_candle']} &nbsp;|&nbsp; ⚡ <b>Setup:</b> {bp['shorts_signal']} &nbsp;|&nbsp; {ex_text}</div>",
+            f"🧭 <b>Market:</b> {bp['market_type']} &nbsp;|&nbsp; 🕯️ <b>Candle Strength:</b> {bp.get('masterclass_candle', 'Normal')} &nbsp;|&nbsp; 🎯 <b>Pattern:</b> {bp['sureshot']}<br>🕯️ <b>Doji:</b> {bp['doji_signal']} &nbsp;|&nbsp; 🔄 <b>FFLC:</b> {bp['fflc_signal']} &nbsp;|&nbsp; 2️⃣ <b>2nd Candle:</b> {bp['second_candle']} &nbsp;|&nbsp; ⚡ <b>Setup:</b> {bp['shorts_signal']} &nbsp;|&nbsp; {ex_text}</div>",
             unsafe_allow_html=True,
         )
 
@@ -2195,7 +2287,10 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
                 unsafe_allow_html=True,
             )
 
-        render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
+        if "TradingView 60fps" in chart_engine:
+            render_tradingview_live_widget(ticker, is_mobile)
+        else:
+            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
