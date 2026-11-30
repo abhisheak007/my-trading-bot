@@ -984,12 +984,26 @@ def render_tradingview_chart(
         const priceLines = {json.dumps(price_lines)};
         const autoRects = {json.dumps(auto_rects)};
 
-        const chart = LightweightCharts.createChart(document.getElementById('tv-chart'), {{
+        const chartEl = document.getElementById('tv-chart');
+        const chart = LightweightCharts.createChart(chartEl, {{
+          width: chartEl.clientWidth || 800,
+          height: {chart_height},
           layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#0B2545' }},
           grid: {{ vertLines: {{ color: '#EBF1FA' }}, horzLines: {{ color: '#EBF1FA' }} }},
           crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
-          rightPriceScale: {{ borderColor: '#DCE6F5' }},
-          timeScale: {{ borderColor: '#DCE6F5', timeVisible: true, secondsVisible: false }},
+          rightPriceScale: {{
+            borderColor: '#DCE6F5',
+            autoScale: true,
+            scaleMargins: {{ top: 0.12, bottom: 0.18 }},
+          }},
+          timeScale: {{
+            borderColor: '#DCE6F5',
+            timeVisible: true,
+            secondsVisible: false,
+            rightOffset: 5,
+            barSpacing: 11,
+            minBarSpacing: 4,
+          }},
           handleScroll: {{ mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }},
           handleScale: {{ axisPressedMouseMove: true, mouseWheel: true, pinch: true }},
         }});
@@ -1138,10 +1152,13 @@ def render_tradingview_chart(
         zoomBars({initial_bars});
         resizeCanvas();
 
-        window.addEventListener('resize', () => {{
-          chart.applyOptions({{ width: document.getElementById('tv-chart').clientWidth }});
-          resizeCanvas();
+        const ro = new ResizeObserver(() => {{
+          if (chartEl.clientWidth > 0) {{
+            chart.applyOptions({{ width: chartEl.clientWidth, height: {chart_height} }});
+            resizeCanvas();
+          }}
         }});
+        ro.observe(document.getElementById('chart-wrap'));
       </script>
     </body>
     </html>
@@ -1469,7 +1486,7 @@ else:
     def render_binary_terminal() -> None:
         ticker = st.session_state.binary_ticker
         label = st.session_state.binary_label
-        df = fetch_ohlcv(ticker, "1m", "1d")
+        df = fetch_ohlcv(ticker, "1m", "5d").tail(150)
         if df.empty:
             st.warning(f"No 1-minute live data returned for `{ticker}` right now (market may be closed).")
             return
