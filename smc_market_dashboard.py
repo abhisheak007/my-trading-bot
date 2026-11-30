@@ -7,20 +7,18 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 import feedparser
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
 import streamlit.components.v1 as components
 
 st.set_page_config(
-    page_title="BluePeak SMC Terminal",
+    page_title="Abhi TradingView",
     page_icon="💎",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
 # ---------------------------------------------------------------------------
-# Premium Blue & White Institutional Styling
+# Premium Blue & White Institutional Styling (Clear of Streamlit Top Menu)
 # ---------------------------------------------------------------------------
 st.markdown(
     """
@@ -30,20 +28,20 @@ st.markdown(
         color: #0B2545;
     }
     .block-container {
-        padding-top: 0.9rem;
+        padding-top: 3.4rem;
         padding-bottom: 1.5rem;
         max-width: 1440px;
     }
     .hero-banner {
         background: linear-gradient(135deg, #0B2545 0%, #16498C 55%, #1D63DC 100%);
-        padding: 16px 22px;
+        padding: 18px 24px;
         border-radius: 16px;
         color: #FFFFFF;
         box-shadow: 0 10px 28px rgba(11, 37, 69, 0.16);
-        margin-bottom: 12px;
+        margin-bottom: 14px;
     }
     .hero-title {
-        font-size: 1.5rem;
+        font-size: 1.55rem;
         font-weight: 700;
         letter-spacing: -0.02em;
         margin: 0;
@@ -82,6 +80,18 @@ st.markdown(
         color: #0B2545;
         margin: 8px 0 10px 0;
         box-shadow: 0 3px 10px rgba(29, 99, 220, 0.07);
+    }
+    .pa-card {
+        background: linear-gradient(90deg, #ECFDF5 0%, #FFFFFF 100%);
+        border-left: 5px solid #059669;
+        border-top: 1px solid #A7F3D0;
+        border-right: 1px solid #A7F3D0;
+        border-bottom: 1px solid #A7F3D0;
+        padding: 12px 16px;
+        border-radius: 12px;
+        color: #064E3B;
+        margin: 6px 0 10px 0;
+        box-shadow: 0 3px 10px rgba(5, 150, 105, 0.06);
     }
     .roadmap-card {
         background: #FFFFFF;
@@ -191,7 +201,6 @@ BEARISH_WORDS = {
 
 
 def get_global_gemini_key() -> tuple[str, bool]:
-    """Read Gemini API key from Streamlit Secrets or environment so it works for all browsers/users."""
     try:
         secret_val = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
         if secret_val:
@@ -320,6 +329,7 @@ def analyze_upcoming_market_with_gemini(
     last_price: float,
     trend: str,
     zone: str,
+    pa_summary: str,
     live_candle_desc: str,
     roadmap_json: str,
     headlines_tuple: tuple[str, ...],
@@ -335,13 +345,14 @@ def analyze_upcoming_market_with_gemini(
     )
     headlines = "\n".join(f"- {h}" for h in headlines_tuple[:5])
     prompt = (
-        f"You are an expert Smart Money Concepts (SMC) analyst guiding a trader on the UPCOMING market move. {lang_instruction}\n"
+        f"You are an expert Smart Money Concepts (SMC) & Price Action coach guiding a trader on the UPCOMING market move. {lang_instruction}\n"
         f"Tell the trader what is forming right now and where to wait for the next trade in 3 short lines:\n"
         f"1. Present Forming Move & Confidence (High / Medium / Wait)\n"
-        f"2. Exact Upcoming Entry Zone to wait for (Buy Zone or Sell Zone) + why\n"
+        f"2. Exact Upcoming Entry Zone to wait for (Buy Zone or Sell Zone) combining SMC + Price Action\n"
         f"3. Liquidity Trap / Invalidation warning.\n\n"
         f"Market: {label} ({ticker}) on {interval} | Current Live Price: {last_price}\n"
         f"Order Flow: {trend} | Dealing Zone: {zone}\n"
+        f"Price Action Strategy: {pa_summary}\n"
         f"Forming Candle Momentum: {live_candle_desc}\n"
         f"Upcoming Roadmap Levels: {roadmap_json}\n"
         f"Top News:\n{headlines}"
@@ -352,10 +363,12 @@ def analyze_upcoming_market_with_gemini(
 def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price: float, smc: dict) -> str:
     setup = smc["setup"]
     roadmap = smc["roadmap"]
+    pa = smc["price_action"]
     if setup:
         text = (
-            f"📊 *SMC Trade Plan: {label}* ({ticker} | {interval})\n"
+            f"📊 *Abhi TradingView | {label}* ({ticker} | {interval})\n"
             f"🎯 Signal: *{setup['direction']}* ({setup['status']})\n"
+            f"📈 Price Action: {pa['signal']} ({pa['pattern']})\n"
             f"💰 Live Price: {last_price:,.2f}\n"
             f"✅ Entry: *{setup['entry']:,.2f}*\n"
             f"🛑 Stop-Loss: *{setup['sl']:,.2f}*\n"
@@ -365,8 +378,9 @@ def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price:
         )
     else:
         text = (
-            f"🔮 *Upcoming SMC Watchlist: {label}* ({ticker} | {interval})\n"
+            f"🔮 *Abhi TradingView Watchlist: {label}* ({ticker} | {interval})\n"
             f"💰 Live Price: {last_price:,.2f} | Flow: {smc['trend']}\n"
+            f"📈 Price Action: {pa['signal']} ({pa['pattern']})\n"
             f"🟢 Next Buy Zone: {roadmap['buy_zone']}\n"
             f"🔴 Next Sell Zone: {roadmap['sell_zone']}"
         )
@@ -374,7 +388,7 @@ def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price:
 
 
 # ---------------------------------------------------------------------------
-# Forward-Looking Smart Money Concepts (SMC) Engine
+# Price Action Strategy + Forward-Looking SMC Engine
 # ---------------------------------------------------------------------------
 def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     hl = df["High"] - df["Low"]
@@ -382,6 +396,56 @@ def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     lc = (df["Low"] - df["Close"].shift(1)).abs()
     tr = pd.concat([hl, hc, lc], axis=1).max(axis=1)
     return tr.rolling(period, min_periods=1).mean()
+
+
+def detect_price_action(df: pd.DataFrame) -> dict:
+    """Detect EMA 20/50 trend + Candlestick Price Action patterns (Pin Bar, Engulfing, Inside Bar)."""
+    close = df["Close"]
+    ema20 = close.ewm(span=20, adjust=False).mean()
+    ema50 = close.ewm(span=50, adjust=False).mean()
+
+    last_c = float(close.iloc[-1])
+    e20 = float(ema20.iloc[-1])
+    e50 = float(ema50.iloc[-1])
+    ema_trend = "Bullish (Above 20/50 EMA)" if last_c > e20 and e20 >= e50 else (
+        "Bearish (Below 20/50 EMA)" if last_c < e20 and e20 <= e50 else "Mixed / Pullback"
+    )
+
+    pattern = "Consolidation"
+    signal = "WAIT"
+    if len(df) >= 3:
+        o1, h1, l1, c1 = [float(df[k].iloc[-2]) for k in ("Open", "High", "Low", "Close")]
+        o2, h2, l2, c2 = [float(df[k].iloc[-1]) for k in ("Open", "High", "Low", "Close")]
+        body1 = abs(c1 - o1)
+        body2 = abs(c2 - o2)
+        upper_wick2 = h2 - max(o2, c2)
+        lower_wick2 = min(o2, c2) - l2
+
+        if c2 > o2 and o1 > c1 and c2 >= o1 and o2 <= c1 and body2 > body1:
+            pattern = "Bullish Engulfing"
+            signal = "BUY CONFIRMED"
+        elif c2 < o2 and o1 < c1 and c2 <= o1 and o2 >= c1 and body2 > body1:
+            pattern = "Bearish Engulfing"
+            signal = "SELL CONFIRMED"
+        elif lower_wick2 > max(body2 * 2.0, 1e-6) and upper_wick2 < body2:
+            pattern = "Bullish Pin Bar (Hammer)"
+            signal = "BUY REJECTION"
+        elif upper_wick2 > max(body2 * 2.0, 1e-6) and lower_wick2 < body2:
+            pattern = "Bearish Pin Bar (Shooting Star)"
+            signal = "SELL REJECTION"
+        elif h2 <= h1 and l2 >= l1:
+            pattern = "Inside Bar (Breakout Pending)"
+            signal = "WATCH BREAKOUT"
+
+    return {
+        "ema20": round(e20, 2),
+        "ema50": round(e50, 2),
+        "ema_trend": ema_trend,
+        "pattern": pattern,
+        "signal": signal,
+        "ema20_series": ema20,
+        "ema50_series": ema50,
+    }
 
 
 def detect_swings(df: pd.DataFrame, lookback: int = 5) -> tuple[list[dict], list[dict]]:
@@ -400,19 +464,22 @@ def detect_swings(df: pd.DataFrame, lookback: int = 5) -> tuple[list[dict], list
 def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, atr_mult: float = 0.15) -> dict:
     df = df.copy()
     df["ATR"] = compute_atr(df)
+    pa = detect_price_action(df)
     swing_highs, swing_lows = detect_swings(df, swing_lookback)
 
+    # 1. Fair Value Gaps (FVG) — store mid_time for Triangle Marker
     fvgs = []
     for i in range(2, len(df)):
         h2, l2 = float(df["High"].iloc[i - 2]), float(df["Low"].iloc[i - 2])
         hc, lc = float(df["High"].iloc[i]), float(df["Low"].iloc[i])
         if h2 < lc:
             mit = bool((df["Low"].iloc[i + 1 :] <= h2).any()) if i + 1 < len(df) else False
-            fvgs.append({"type": "Bullish FVG", "start": df.index[i - 2], "end": df.index[-1], "bottom": h2, "top": lc, "ce": (h2 + lc) / 2.0, "mitigated": mit})
+            fvgs.append({"type": "Bullish FVG", "start": df.index[i - 1], "end": df.index[-1], "bottom": h2, "top": lc, "ce": (h2 + lc) / 2.0, "mitigated": mit})
         elif l2 > hc:
             mit = bool((df["High"].iloc[i + 1 :] >= l2).any()) if i + 1 < len(df) else False
-            fvgs.append({"type": "Bearish FVG", "start": df.index[i - 2], "end": df.index[-1], "bottom": hc, "top": l2, "ce": (hc + l2) / 2.0, "mitigated": mit})
+            fvgs.append({"type": "Bearish FVG", "start": df.index[i - 1], "end": df.index[-1], "bottom": hc, "top": l2, "ce": (hc + l2) / 2.0, "mitigated": mit})
 
+    # 2. Order Flow (BOS & CHoCH)
     structure_events = []
     trend = "Neutral"
     last_sh = swing_highs[0] if swing_highs else None
@@ -437,6 +504,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             structure_events.append({"pos": i, "origin_time": last_sl["time"], "time": df.index[i], "price": last_sl["price"], "direction": "Bearish", "label": lbl})
             last_sl = None
 
+    # 3. Order Blocks (OB)
     order_blocks = []
     for ev in structure_events:
         pos = ev["pos"]
@@ -454,6 +522,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
                 mit = bool((df["High"].iloc[pos + 1 :] > float(row["High"])).any()) if pos + 1 < len(df) else False
                 order_blocks.append({"type": "Bearish OB", "start": cands.index[-1], "end": df.index[-1], "bottom": float(row["Low"]), "top": float(row["High"]), "mitigated": mit})
 
+    # 4. Liquidity Sweeps & Inducement
     sweeps = []
     for sh in swing_highs[-6:]:
         after = df.iloc[sh["pos"] + 1 : min(len(df), sh["pos"] + 35)]
@@ -478,6 +547,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         sweep_time = after[after["High"] > minor_sh["price"]].index[0] if not after.empty and (after["High"] > minor_sh["price"]).any() else df.index[-1]
         inducements.append({"type": "Bearish IDM", "start": minor_sh["time"], "end": sweep_time, "price": minor_sh["price"]})
 
+    # 5. Upcoming Market Roadmap + Price Action Confluence
     recent_high = float(df["High"].tail(60).max())
     recent_low = float(df["Low"].tail(60).min())
     equilibrium = (recent_high + recent_low) / 2.0
@@ -532,21 +602,20 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "ssl_target": round(recent_low, 2),
         "buy_zone": f"{buy_entry:,.2f} (SL {buy_sl:,.2f}) via {buy_label}",
         "sell_zone": f"{sell_entry:,.2f} (SL {sell_sl:,.2f}) via {sell_label}",
-        "buy_entry": buy_entry,
-        "buy_sl": buy_sl,
-        "sell_entry": sell_entry,
-        "sell_sl": sell_sl,
         "dist_buy_pct": round(dist_buy_pct, 2),
         "dist_sell_pct": round(dist_sell_pct, 2),
     }
 
     setup = None
     reasons = []
+    pa_aligned_bull = "BUY" in pa["signal"] or "Bullish" in pa["ema_trend"]
+    pa_aligned_bear = "SELL" in pa["signal"] or "Bearish" in pa["ema_trend"]
+
     checks = {
         "Order Flow Aligned": False,
         "Discount/Premium Zone": False,
         "Liquidity Sweep / IDM": False,
-        "Active OB / OTE Zone": False,
+        "Price Action Strategy": False,
     }
 
     if trend == "Bullish":
@@ -558,7 +627,9 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         if any("Bullish" in s["type"] for s in sweeps) or inducements:
             checks["Liquidity Sweep / IDM"] = True
             reasons.append("Sweep / IDM Confirmed")
-        checks["Active OB / OTE Zone"] = True
+        if pa_aligned_bull:
+            checks["Price Action Strategy"] = True
+            reasons.append(f"PA: {pa['pattern']}")
         reasons.append(buy_label)
 
         risk = max(buy_entry - buy_sl, atr_val * 0.5)
@@ -586,7 +657,9 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         if any("Bearish" in s["type"] for s in sweeps) or inducements:
             checks["Liquidity Sweep / IDM"] = True
             reasons.append("Sweep / IDM Confirmed")
-        checks["Active OB / OTE Zone"] = True
+        if pa_aligned_bear:
+            checks["Price Action Strategy"] = True
+            reasons.append(f"PA: {pa['pattern']}")
         reasons.append(sell_label)
 
         risk = max(sell_sl - sell_entry, atr_val * 0.5)
@@ -611,6 +684,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "trend": trend,
         "zone": zone,
         "equilibrium": equilibrium,
+        "price_action": pa,
         "live_candle_desc": live_candle_desc,
         "roadmap": roadmap,
         "fvgs": fvgs,
@@ -624,7 +698,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
 
 
 # ---------------------------------------------------------------------------
-# TradingView Lightweight Charts (Hands-Free Pinch/Scroll Zoom & Pan)
+# TradingView Chart with Auto-Shaded OB/FVG Rectangles & 2-Click Rectangle Tool
 # ---------------------------------------------------------------------------
 def render_tradingview_chart(
     smc: dict,
@@ -633,12 +707,16 @@ def render_tradingview_chart(
     show_fvg: bool,
     show_sweeps: bool,
     show_structure: bool,
+    show_ema: bool,
 ) -> None:
     df = smc["df"].copy()
     df = df[~df.index.duplicated(keep="last")].sort_index()
+    pa = smc["price_action"]
 
     candles = []
     volumes = []
+    ema20_pts = []
+    ema50_pts = []
     for ts, row in df.iterrows():
         t_sec = int(ts.timestamp())
         o, h, l, c = float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"])
@@ -649,10 +727,39 @@ def render_tradingview_chart(
                 "value": float(row["Volume"]),
                 "color": "rgba(0, 168, 107, 0.35)" if c >= o else "rgba(225, 29, 72, 0.35)",
             })
+        ema20_pts.append({"time": t_sec, "value": round(float(pa["ema20_series"].loc[ts]), 2)})
+        ema50_pts.append({"time": t_sec, "value": round(float(pa["ema50_series"].loc[ts]), 2)})
+
+    last_t_sec = int(df.index[-1].timestamp())
+    auto_rects = []
+    if show_ob:
+        for ob in [o for o in smc["order_blocks"] if not o["mitigated"]][-3:]:
+            is_bull = "Bullish" in ob["type"]
+            auto_rects.append({
+                "t1": int(ob["start"].timestamp()),
+                "t2": last_t_sec,
+                "p1": round(ob["top"], 2),
+                "p2": round(ob["bottom"], 2),
+                "fill": "rgba(5, 150, 105, 0.16)" if is_bull else "rgba(220, 38, 38, 0.16)",
+                "stroke": "#059669" if is_bull else "#DC2626",
+                "label": ob["type"],
+            })
+    if show_fvg:
+        for fvg in [f for f in smc["fvgs"] if not f["mitigated"]][-3:]:
+            is_bull = "Bullish" in fvg["type"]
+            auto_rects.append({
+                "t1": int(fvg["start"].timestamp()),
+                "t2": last_t_sec,
+                "p1": round(fvg["top"], 2),
+                "p2": round(fvg["bottom"], 2),
+                "fill": "rgba(29, 99, 220, 0.14)" if is_bull else "rgba(217, 119, 6, 0.15)",
+                "stroke": "#1D63DC" if is_bull else "#D97706",
+                "label": fvg["type"],
+            })
 
     markers = []
     if show_structure:
-        for ev in smc["structure_events"][-6:]:
+        for ev in smc["structure_events"][-4:]:
             is_bull = ev["direction"] == "Bullish"
             markers.append({
                 "time": int(ev["time"].timestamp()),
@@ -662,7 +769,7 @@ def render_tradingview_chart(
                 "text": ev["label"],
             })
     if show_sweeps:
-        for sw in smc["sweeps"][-5:]:
+        for sw in smc["sweeps"][-4:]:
             is_bull = "Bullish" in sw["type"]
             markers.append({
                 "time": int(sw["time"].timestamp()),
@@ -688,21 +795,6 @@ def render_tradingview_chart(
         {"price": roadmap["ssl_target"], "color": "#64748B", "lineWidth": 1, "lineStyle": 3, "title": "SSL Low"},
     ])
 
-    if show_ob:
-        for ob in [o for o in smc["order_blocks"] if not o["mitigated"]][-2:]:
-            col = "#00875A" if "Bullish" in ob["type"] else "#D92D20"
-            price_lines.append({"price": round(ob["top"], 2), "color": col, "lineWidth": 1, "lineStyle": 1, "title": f"{ob['type']} Top"})
-            price_lines.append({"price": round(ob["bottom"], 2), "color": col, "lineWidth": 1, "lineStyle": 1, "title": f"{ob['type']} Low"})
-
-    if show_fvg:
-        for fvg in [f for f in smc["fvgs"] if not f["mitigated"]][-2:]:
-            col = "#2563EB" if "Bullish" in fvg["type"] else "#D97706"
-            price_lines.append({"price": round(fvg["ce"], 2), "color": col, "lineWidth": 1, "lineStyle": 3, "title": f"{fvg['type']} 50%"})
-
-    if show_sweeps:
-        for idm in smc["inducements"][-1:]:
-            price_lines.append({"price": round(idm["price"], 2), "color": "#D97706", "lineWidth": 1, "lineStyle": 2, "title": "IDM"})
-
     chart_height = 460 if is_mobile else 640
     initial_bars = 35 if is_mobile else 60
 
@@ -714,33 +806,46 @@ def render_tradingview_chart(
       <style>
         body {{ margin: 0; padding: 0; background: #FFFFFF; font-family: Inter, -apple-system, sans-serif; }}
         .tv-toolbar {{
-          display: flex; justify-content: space-between; align-items: center;
+          display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px;
           padding: 8px 12px; background: #F8FAFC; border-bottom: 1px solid #DCE6F5;
           font-size: 12px; color: #0B2545;
         }}
         .tv-btns button {{
           background: #FFFFFF; border: 1px solid #CBD9EE; color: #0B2545;
-          padding: 4px 10px; border-radius: 6px; cursor: pointer; font-weight: 600; margin-left: 6px;
+          padding: 4px 10px; border-radius: 6px; cursor: pointer; font-weight: 600; margin-left: 4px;
         }}
+        .tv-btns button.active {{ background: #1D63DC; color: #FFFFFF; border-color: #1D63DC; }}
         .tv-btns button:hover {{ border-color: #1D63DC; color: #1D63DC; }}
-        #tv-chart {{ width: 100%; height: {chart_height}px; }}
+        .tv-btns button.active:hover {{ color: #FFFFFF; }}
+        #chart-wrap {{ position: relative; width: 100%; height: {chart_height}px; }}
+        #tv-chart {{ width: 100%; height: 100%; }}
+        #draw-canvas {{ position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; }}
       </style>
     </head>
     <body>
       <div class="tv-toolbar">
-        <span><b>TradingView Interactive Chart</b> — Scroll/Pinch to Zoom • Drag to Pan • Double-Click Axis to Auto-Fit</span>
+        <span id="tool-hint"><b>Abhi TradingView</b> — Scroll/Pinch Zoom • Drag Pan • Shaded OB &amp; FVG Rectangles</span>
         <div class="tv-btns">
+          <button id="btn-rect" onclick="toggleRectTool()">▭ Rectangle Tool</button>
+          <button onclick="clearRects()">🗑️ Clear</button>
           <button onclick="zoomBars(30)">Zoom In</button>
           <button onclick="zoomBars(80)">Zoom Out</button>
           <button onclick="chart.timeScale().fitContent()">Fit All</button>
         </div>
       </div>
-      <div id="tv-chart"></div>
+      <div id="chart-wrap">
+        <div id="tv-chart"></div>
+        <canvas id="draw-canvas"></canvas>
+      </div>
       <script>
         const candles = {json.dumps(candles)};
         const volumes = {json.dumps(volumes)};
+        const ema20Pts = {json.dumps(ema20_pts)};
+        const ema50Pts = {json.dumps(ema50_pts)};
+        const showEma = {json.dumps(show_ema)};
         const markers = {json.dumps(markers)};
         const priceLines = {json.dumps(price_lines)};
+        const autoRects = {json.dumps(auto_rects)};
 
         const chart = LightweightCharts.createChart(document.getElementById('tv-chart'), {{
           layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#0B2545' }},
@@ -762,12 +867,19 @@ def render_tradingview_chart(
         }});
         candleSeries.setData(candles);
 
+        if (showEma) {{
+          const ema20Line = chart.addLineSeries({{ color: '#1D63DC', lineWidth: 1.5, title: 'EMA 20' }});
+          ema20Line.setData(ema20Pts);
+          const ema50Line = chart.addLineSeries({{ color: '#D97706', lineWidth: 1.5, title: 'EMA 50' }});
+          ema50Line.setData(ema50Pts);
+        }}
+
         if (volumes.length > 0) {{
           const volSeries = chart.addHistogramSeries({{
             priceFormat: {{ type: 'volume' }},
             priceScaleId: '',
           }});
-          volSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.84, bottom: 0 }} }});
+          volSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.85, bottom: 0 }} }});
           volSeries.setData(volumes);
         }}
 
@@ -786,6 +898,97 @@ def render_tradingview_chart(
           }});
         }});
 
+        // Canvas Overlay: Auto-Shaded OB/FVG Rectangles + 2-Click Custom Rectangle Tool
+        const canvas = document.getElementById('draw-canvas');
+        const ctx = canvas.getContext('2d');
+        let rectMode = false;
+        let firstCorner = null;
+        let customRects = [];
+
+        function resizeCanvas() {{
+          const wrap = document.getElementById('chart-wrap');
+          canvas.width = wrap.clientWidth;
+          canvas.height = wrap.clientHeight;
+          redrawAll();
+        }}
+
+        function toggleRectTool() {{
+          rectMode = !rectMode;
+          firstCorner = null;
+          document.getElementById('btn-rect').classList.toggle('active', rectMode);
+          canvas.style.pointerEvents = rectMode ? 'auto' : 'none';
+          document.getElementById('tool-hint').innerHTML = rectMode
+            ? '<b>▭ Rectangle Mode ON:</b> Click 2 corners on the chart to draw a Rectangle box'
+            : '<b>Abhi TradingView</b> — Scroll/Pinch Zoom • Drag Pan • Shaded OB &amp; FVG Rectangles';
+        }}
+
+        function clearRects() {{
+          customRects = [];
+          firstCorner = null;
+          redrawAll();
+        }}
+
+        function redrawAll() {{
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+          // 1. Draw Automatic OB & FVG Rectangles pinned to chart coordinates
+          autoRects.forEach(r => {{
+            const x1 = chart.timeScale().timeToCoordinate(r.t1);
+            const x2 = chart.timeScale().timeToCoordinate(r.t2);
+            const y1 = candleSeries.priceToCoordinate(r.p1);
+            const y2 = candleSeries.priceToCoordinate(r.p2);
+            if (x1 === null || x2 === null || y1 === null || y2 === null) return;
+            const left = Math.min(x1, x2);
+            const width = Math.max(Math.abs(x2 - x1), 24);
+            const top = Math.min(y1, y2);
+            const height = Math.max(Math.abs(y2 - y1), 6);
+
+            ctx.fillStyle = r.fill;
+            ctx.fillRect(left, top, width, height);
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = r.stroke;
+            ctx.strokeRect(left, top, width, height);
+
+            ctx.font = '600 11px Inter, sans-serif';
+            ctx.fillStyle = r.stroke;
+            ctx.fillText(r.label, left + 6, top + 13);
+          }});
+
+          // 2. Draw User Custom Rectangles
+          customRects.forEach(r => {{
+            const left = Math.min(r.x1, r.x2);
+            const top = Math.min(r.y1, r.y2);
+            const w = Math.abs(r.x2 - r.x1);
+            const h = Math.abs(r.y2 - r.y1);
+            ctx.fillStyle = 'rgba(29, 99, 220, 0.16)';
+            ctx.fillRect(left, top, w, h);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#1D63DC';
+            ctx.strokeRect(left, top, w, h);
+          }});
+
+          if (firstCorner) {{
+            ctx.beginPath();
+            ctx.arc(firstCorner.x, firstCorner.y, 4, 0, Math.PI * 2);
+            ctx.fillStyle = '#1D63DC';
+            ctx.fill();
+          }}
+        }}
+
+        canvas.addEventListener('click', (e) => {{
+          if (!rectMode) return;
+          const rect = canvas.getBoundingClientRect();
+          const pt = {{ x: e.clientX - rect.left, y: e.clientY - rect.top }};
+          if (!firstCorner) {{
+            firstCorner = pt;
+          }} else {{
+            customRects.push({{ x1: firstCorner.x, y1: firstCorner.y, x2: pt.x, y2: pt.y }});
+            firstCorner = null;
+            toggleRectTool();
+          }}
+          redrawAll();
+        }});
+
         function zoomBars(count) {{
           const total = candles.length;
           if (total > count) {{
@@ -793,21 +996,26 @@ def render_tradingview_chart(
           }} else {{
             chart.timeScale().fitContent();
           }}
+          setTimeout(redrawAll, 30);
         }}
+
+        chart.timeScale().subscribeVisibleLogicalRangeChange(() => redrawAll());
         zoomBars({initial_bars});
+        resizeCanvas();
 
         window.addEventListener('resize', () => {{
           chart.applyOptions({{ width: document.getElementById('tv-chart').clientWidth }});
+          resizeCanvas();
         }});
       </script>
     </body>
     </html>
     """
-    components.html(html_code, height=chart_height + 46, scrolling=False)
+    components.html(html_code, height=chart_height + 54, scrolling=False)
 
 
 # ---------------------------------------------------------------------------
-# App State, Global API Key Resolution & Hero Header
+# App State, Global API Key & Hero Header
 # ---------------------------------------------------------------------------
 if "active_label" not in st.session_state:
     st.session_state.active_label = "Nifty 50"
@@ -823,8 +1031,8 @@ global_gemini_key, has_global_key = get_global_gemini_key()
 st.markdown(
     """
     <div class="hero-banner">
-        <p class="hero-title">💎 BluePeak SMC &amp; AI Terminal</p>
-        <div class="hero-sub">TradingView Interactive Charts • Forward-Looking SMC Roadmap • On-Demand Gemini AI • 1-Click WhatsApp Share</div>
+        <p class="hero-title">💎 Abhi TradingView</p>
+        <div class="hero-sub">SMC + Price Action Strategy • OB &amp; FVG Rectangle Zones • On-Demand Gemini AI • Dual Mobile/Desktop</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -866,15 +1074,16 @@ with all_slots[-1]:
         st.session_state.ai_news_summary = ""
 
 with st.sidebar:
-    st.header("⚙️ Chart & AI Settings")
+    st.header("⚙️ Chart & Strategy Settings")
     swing_lookback = st.slider("Swing Sensitivity", 3, 10, 5)
     rr_min = st.slider("Minimum R:R (Target 1)", 1.5, 4.0, 2.0, 0.5)
     atr_mult = st.slider("Stop-Loss ATR Buffer", 0.05, 0.50, 0.15, 0.05)
 
-    show_ob = st.checkbox("Show Order Blocks (OB)", value=True)
-    show_fvg = st.checkbox("Show Fair Value Gaps (FVG)", value=True)
+    show_ob = st.checkbox("Show Order Blocks (OB Rectangles)", value=True)
+    show_fvg = st.checkbox("Show Fair Value Gaps (FVG Rectangles)", value=True)
     show_structure = st.checkbox("Show BOS / CHoCH Markers", value=True)
     show_sweeps = st.checkbox("Show IDM & Fake Breakouts", value=True)
+    show_ema = st.checkbox("Show Price Action EMAs (20 & 50)", value=True)
 
     st.divider()
     st.subheader("💰 Position Size Calculator")
@@ -901,6 +1110,7 @@ def render_live_terminal() -> None:
         return
 
     smc = detect_smc(df, swing_lookback=swing_lookback, rr_min=rr_min, atr_mult=atr_mult)
+    pa = smc["price_action"]
     news_items = fetch_news(ticker, feed_choice)
     last_price = float(df["Close"].iloc[-1])
     prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else last_price
@@ -959,6 +1169,15 @@ def render_live_terminal() -> None:
         st.info("⏳ Neutral Order Flow right now. Use the Upcoming Market Roadmap below to plan your next Buy/Sell zone.")
         st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share Update on WhatsApp</a>', unsafe_allow_html=True)
 
+    # Price Action Strategy Confirmation Card
+    st.markdown(
+        f"<div class='pa-card'><b>📊 Price Action Strategy:</b> <b>{pa['signal']}</b> "
+        f"&nbsp;|&nbsp; Candle Pattern: <b>{pa['pattern']}</b> "
+        f"&nbsp;|&nbsp; Trend: <b>{pa['ema_trend']}</b> "
+        f"(EMA20: <code>{pa['ema20']:,.2f}</code> | EMA50: <code>{pa['ema50']:,.2f}</code>)</div>",
+        unsafe_allow_html=True,
+    )
+
     st.markdown(
         f"<div class='roadmap-card'><b>🔮 Upcoming Market Roadmap (Where to Trade Next):</b><br>"
         f"🟢 <b>Next Buy Zone:</b> {roadmap['buy_zone']} &nbsp;<i>({roadmap['dist_buy_pct']}% below live price)</i><br>"
@@ -967,19 +1186,19 @@ def render_live_terminal() -> None:
         unsafe_allow_html=True,
     )
 
-    # On-Demand Gemini AI Button (never runs automatically during live refresh)
     ai_col1, ai_col2 = st.columns([2, 3])
     with ai_col1:
         if st.button("🤖 Analyze Market with Gemini AI", use_container_width=True, type="primary"):
             if not gemini_key:
                 st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
             else:
-                with st.spinner("Gemini AI is analyzing the forming chart..."):
+                with st.spinner("Gemini AI is analyzing SMC + Price Action..."):
                     headlines_t = tuple(n["title"] for n in news_items)
                     roadmap_str = json.dumps({"setup": setup, "roadmap": roadmap})
+                    pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']}"
                     st.session_state.ai_trade_verdict = analyze_upcoming_market_with_gemini(
                         label, ticker, interval, round(last_price, 2), smc["trend"], smc["zone"],
-                        smc["live_candle_desc"], roadmap_str, headlines_t, gemini_key, news_lang,
+                        pa_summary, smc["live_candle_desc"], roadmap_str, headlines_t, gemini_key, news_lang,
                     )
     with ai_col2:
         if st.session_state.ai_trade_verdict and st.button("Clear AI Analysis", use_container_width=False):
@@ -995,8 +1214,7 @@ def render_live_terminal() -> None:
     for idx, (cname, passed) in enumerate(smc["checks"].items()):
         chk_cols[idx % (2 if is_mobile else 4)].write(f"{'✅' if passed else '⏳'} **{cname}**")
 
-    # TradingView Lightweight Interactive Chart
-    render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure)
+    render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema)
 
 
 run_every_map = {"Off": None, "5 sec": 5, "10 sec": 10, "30 sec": 30}
@@ -1014,7 +1232,7 @@ else:
 tab_trending, tab_news = st.tabs(["🔥 Today's Trending Stocks", "🤖 Gemini AI & Daily News"])
 
 with tab_trending:
-    st.caption("Click any trending stock to load its live TradingView-style SMC chart and upcoming Entry/SL/Target zones.")
+    st.caption("Click any trending stock to load its live Abhi TradingView chart and upcoming Entry/SL/Target zones.")
     trend_df = scan_trending_stocks()
     if trend_df.empty:
         st.write("Trending scan unavailable right now.")
