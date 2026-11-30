@@ -10,6 +10,7 @@ import feedparser
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="BluePeak SMC Terminal",
@@ -81,6 +82,16 @@ st.markdown(
         color: #0B2545;
         margin: 8px 0 10px 0;
         box-shadow: 0 3px 10px rgba(29, 99, 220, 0.07);
+    }
+    .roadmap-card {
+        background: #FFFFFF;
+        border: 1px solid #DCE6F5;
+        border-top: 4px solid #1D63DC;
+        padding: 13px 16px;
+        border-radius: 12px;
+        color: #0B2545;
+        margin: 6px 0 10px 0;
+        box-shadow: 0 3px 12px rgba(15, 45, 95, 0.05);
     }
     .ai-verdict-card {
         background: linear-gradient(90deg, #F0F9FF 0%, #FFFFFF 100%);
@@ -179,14 +190,18 @@ BEARISH_WORDS = {
 }
 
 
-def get_secret_or_env(key: str) -> str:
-    val = os.getenv(key, "")
-    if val:
-        return val
+def get_global_gemini_key() -> tuple[str, bool]:
+    """Read Gemini API key from Streamlit Secrets or environment so it works for all browsers/users."""
     try:
-        return str(st.secrets.get(key, ""))
+        secret_val = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+        if secret_val:
+            return secret_val, True
     except Exception:
-        return ""
+        pass
+    env_val = os.getenv("GEMINI_API_KEY", "").strip()
+    if env_val:
+        return env_val, True
+    return "", False
 
 
 def call_gemini_text(prompt: str, api_key: str) -> str:
@@ -211,7 +226,7 @@ def call_gemini_text(prompt: str, api_key: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Data Fetching, Gemini AI Market & News Analysis, WhatsApp Share
+# Data Fetching & On-Demand Gemini AI Analysis
 # ---------------------------------------------------------------------------
 @st.cache_data(ttl=5)
 def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
@@ -281,7 +296,6 @@ def fetch_news(ticker: str, feed_choice: str, limit: int = 10) -> list[dict]:
     return items
 
 
-@st.cache_data(ttl=300)
 def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, api_key: str, lang_mode: str) -> str:
     if not headlines_tuple or not api_key:
         return ""
@@ -299,15 +313,15 @@ def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, ap
     return call_gemini_text(prompt, api_key)
 
 
-@st.cache_data(ttl=90)
-def analyze_trade_with_gemini(
+def analyze_upcoming_market_with_gemini(
     label: str,
     ticker: str,
     interval: str,
     last_price: float,
     trend: str,
     zone: str,
-    setup_json: str,
+    live_candle_desc: str,
+    roadmap_json: str,
     headlines_tuple: tuple[str, ...],
     api_key: str,
     lang_mode: str,
@@ -321,26 +335,27 @@ def analyze_trade_with_gemini(
     )
     headlines = "\n".join(f"- {h}" for h in headlines_tuple[:5])
     prompt = (
-        f"You are an expert Smart Money Concepts (SMC) trading coach. {lang_instruction}\n"
-        f"Evaluate this live setup and give the trader a clear confidence verdict (High / Medium / Wait) in 3 short lines:\n"
-        f"1. Confidence & Action (Take Trade / Wait for Pullback / Skip)\n"
-        f"2. Why (combine the SMC technicals + news mood)\n"
-        f"3. One key risk warning.\n\n"
-        f"Market: {label} ({ticker}) on {interval} | Live Price: {last_price}\n"
+        f"You are an expert Smart Money Concepts (SMC) analyst guiding a trader on the UPCOMING market move. {lang_instruction}\n"
+        f"Tell the trader what is forming right now and where to wait for the next trade in 3 short lines:\n"
+        f"1. Present Forming Move & Confidence (High / Medium / Wait)\n"
+        f"2. Exact Upcoming Entry Zone to wait for (Buy Zone or Sell Zone) + why\n"
+        f"3. Liquidity Trap / Invalidation warning.\n\n"
+        f"Market: {label} ({ticker}) on {interval} | Current Live Price: {last_price}\n"
         f"Order Flow: {trend} | Dealing Zone: {zone}\n"
-        f"SMC Setup: {setup_json}\n"
-        f"Top Headlines:\n{headlines}"
+        f"Forming Candle Momentum: {live_candle_desc}\n"
+        f"Upcoming Roadmap Levels: {roadmap_json}\n"
+        f"Top News:\n{headlines}"
     )
     return call_gemini_text(prompt, api_key)
 
 
 def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price: float, smc: dict) -> str:
     setup = smc["setup"]
+    roadmap = smc["roadmap"]
     if setup:
         text = (
-            f"📊 *SMC Trade Setup: {label}* ({ticker} | {interval})\n"
-            f"🎯 Signal: *{setup['direction']}* ({setup['score']}/5 Confluence)\n"
-            f"📌 Basis: {setup['basis']}\n"
+            f"📊 *SMC Trade Plan: {label}* ({ticker} | {interval})\n"
+            f"🎯 Signal: *{setup['direction']}* ({setup['status']})\n"
             f"💰 Live Price: {last_price:,.2f}\n"
             f"✅ Entry: *{setup['entry']:,.2f}*\n"
             f"🛑 Stop-Loss: *{setup['sl']:,.2f}*\n"
@@ -350,16 +365,16 @@ def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price:
         )
     else:
         text = (
-            f"📊 *SMC Market Update: {label}* ({ticker} | {interval})\n"
-            f"💰 Price: {last_price:,.2f}\n"
-            f"📈 Order Flow: {smc['trend']} | Zone: {smc['zone']}\n"
-            f"⏳ Waiting for clean OB/FVG setup."
+            f"🔮 *Upcoming SMC Watchlist: {label}* ({ticker} | {interval})\n"
+            f"💰 Live Price: {last_price:,.2f} | Flow: {smc['trend']}\n"
+            f"🟢 Next Buy Zone: {roadmap['buy_zone']}\n"
+            f"🔴 Next Sell Zone: {roadmap['sell_zone']}"
         )
     return f"https://wa.me/?text={urllib.parse.quote(text)}"
 
 
 # ---------------------------------------------------------------------------
-# Smart Money Concepts (SMC) Engine
+# Forward-Looking Smart Money Concepts (SMC) Engine
 # ---------------------------------------------------------------------------
 def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     hl = df["High"] - df["Low"]
@@ -414,26 +429,12 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         if last_sh and c > last_sh["price"] and i > last_sh["pos"]:
             lbl = "CHoCH" if trend == "Bearish" else "BOS"
             trend = "Bullish"
-            structure_events.append({
-                "pos": i,
-                "origin_time": last_sh["time"],
-                "time": df.index[i],
-                "price": last_sh["price"],
-                "direction": "Bullish",
-                "label": lbl,
-            })
+            structure_events.append({"pos": i, "origin_time": last_sh["time"], "time": df.index[i], "price": last_sh["price"], "direction": "Bullish", "label": lbl})
             last_sh = None
         elif last_sl and c < last_sl["price"] and i > last_sl["pos"]:
             lbl = "CHoCH" if trend == "Bullish" else "BOS"
             trend = "Bearish"
-            structure_events.append({
-                "pos": i,
-                "origin_time": last_sl["time"],
-                "time": df.index[i],
-                "price": last_sl["price"],
-                "direction": "Bearish",
-                "label": lbl,
-            })
+            structure_events.append({"pos": i, "origin_time": last_sl["time"], "time": df.index[i], "price": last_sl["price"], "direction": "Bearish", "label": lbl})
             last_sl = None
 
     order_blocks = []
@@ -481,13 +482,63 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
     recent_low = float(df["Low"].tail(60).min())
     equilibrium = (recent_high + recent_low) / 2.0
     last_close = float(df["Close"].iloc[-1])
-    zone = "Discount (Buy Zone)" if last_close < equilibrium else "Premium (Sell Zone)"
+    last_open = float(df["Open"].iloc[-1])
     atr_val = float(df["ATR"].iloc[-1])
+    zone = "Discount (Buy Zone)" if last_close < equilibrium else "Premium (Sell Zone)"
 
-    bull_obs = [o for o in order_blocks if o["type"] == "Bullish OB" and not o["mitigated"]]
-    bear_obs = [o for o in order_blocks if o["type"] == "Bearish OB" and not o["mitigated"]]
-    bull_fvgs = [f for f in fvgs if f["type"] == "Bullish FVG" and not f["mitigated"]]
-    bear_fvgs = [f for f in fvgs if f["type"] == "Bearish FVG" and not f["mitigated"]]
+    candle_dir = "Bullish" if last_close >= last_open else "Bearish"
+    last_3_move = last_close - float(df["Close"].iloc[-4]) if len(df) >= 4 else 0.0
+    live_candle_desc = f"Live candle is {candle_dir}; 3-bar momentum: {last_3_move:+.2f} | ATR: {atr_val:.2f}"
+
+    ote_buy_high = round(recent_high - 0.618 * (recent_high - recent_low), 2)
+    ote_buy_low = round(recent_high - 0.786 * (recent_high - recent_low), 2)
+    ote_sell_low = round(recent_low + 0.618 * (recent_high - recent_low), 2)
+    ote_sell_high = round(recent_low + 0.786 * (recent_high - recent_low), 2)
+
+    bull_obs = [o for o in order_blocks if o["type"] == "Bullish OB" and not o["mitigated"] and o["bottom"] <= last_close]
+    bear_obs = [o for o in order_blocks if o["type"] == "Bearish OB" and not o["mitigated"] and o["top"] >= last_close]
+    bull_fvgs = [f for f in fvgs if f["type"] == "Bullish FVG" and not f["mitigated"] and f["bottom"] <= last_close]
+    bear_fvgs = [f for f in fvgs if f["type"] == "Bearish FVG" and not f["mitigated"] and f["top"] >= last_close]
+
+    if bull_obs:
+        d_ref = bull_obs[-1]
+        buy_entry, buy_sl = round(d_ref["top"], 2), round(d_ref["bottom"] - atr_mult * atr_val, 2)
+        buy_label = "Unmitigated Bullish OB"
+    elif bull_fvgs:
+        d_ref = bull_fvgs[-1]
+        buy_entry, buy_sl = round(d_ref["ce"], 2), round(d_ref["bottom"] - atr_mult * atr_val, 2)
+        buy_label = "Bullish FVG (50% CE)"
+    else:
+        buy_entry, buy_sl = ote_buy_high, round(ote_buy_low - atr_mult * atr_val, 2)
+        buy_label = "OTE Discount Zone (0.618-0.786)"
+
+    if bear_obs:
+        s_ref = bear_obs[-1]
+        sell_entry, sell_sl = round(s_ref["bottom"], 2), round(s_ref["top"] + atr_mult * atr_val, 2)
+        sell_label = "Unmitigated Bearish OB"
+    elif bear_fvgs:
+        s_ref = bear_fvgs[-1]
+        sell_entry, sell_sl = round(s_ref["ce"], 2), round(s_ref["top"] + atr_mult * atr_val, 2)
+        sell_label = "Bearish FVG (50% CE)"
+    else:
+        sell_entry, sell_sl = ote_sell_low, round(ote_sell_high + atr_mult * atr_val, 2)
+        sell_label = "OTE Premium Zone (0.618-0.786)"
+
+    dist_buy_pct = abs(last_close - buy_entry) / last_close * 100.0
+    dist_sell_pct = abs(sell_entry - last_close) / last_close * 100.0
+
+    roadmap = {
+        "bsl_target": round(recent_high, 2),
+        "ssl_target": round(recent_low, 2),
+        "buy_zone": f"{buy_entry:,.2f} (SL {buy_sl:,.2f}) via {buy_label}",
+        "sell_zone": f"{sell_entry:,.2f} (SL {sell_sl:,.2f}) via {sell_label}",
+        "buy_entry": buy_entry,
+        "buy_sl": buy_sl,
+        "sell_entry": sell_entry,
+        "sell_sl": sell_sl,
+        "dist_buy_pct": round(dist_buy_pct, 2),
+        "dist_sell_pct": round(dist_sell_pct, 2),
+    }
 
     setup = None
     reasons = []
@@ -495,10 +546,10 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "Order Flow Aligned": False,
         "Discount/Premium Zone": False,
         "Liquidity Sweep / IDM": False,
-        "Active OB or FVG": False,
+        "Active OB / OTE Zone": False,
     }
 
-    if trend == "Bullish" and (bull_obs or bull_fvgs):
+    if trend == "Bullish":
         checks["Order Flow Aligned"] = True
         reasons.append("Bullish Order Flow")
         if last_close < equilibrium:
@@ -507,30 +558,26 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         if any("Bullish" in s["type"] for s in sweeps) or inducements:
             checks["Liquidity Sweep / IDM"] = True
             reasons.append("Sweep / IDM Confirmed")
-        checks["Active OB or FVG"] = True
+        checks["Active OB / OTE Zone"] = True
+        reasons.append(buy_label)
 
-        if bull_obs:
-            ref = bull_obs[-1]
-            entry, sl, basis = ref["top"], ref["bottom"] - atr_mult * atr_val, "Bullish Order Block"
-        else:
-            ref = bull_fvgs[-1]
-            entry, sl, basis = ref["ce"], ref["bottom"] - atr_mult * atr_val, "Bullish FVG (50%)"
-        reasons.append(basis)
-        risk = max(entry - sl, atr_val * 0.5)
-        tp1 = entry + rr_min * risk
-        tp2 = max(recent_high, entry + (rr_min + 1.0) * risk)
+        risk = max(buy_entry - buy_sl, atr_val * 0.5)
+        tp1 = buy_entry + rr_min * risk
+        tp2 = max(recent_high, buy_entry + (rr_min + 1.0) * risk)
+        status = "LIVE TRIGGER ZONE" if dist_buy_pct <= 0.25 else f"WAIT FOR PULLBACK ({dist_buy_pct:.2f}% away)"
         setup = {
             "direction": "BUY / LONG",
-            "basis": basis,
-            "entry": round(entry, 2),
-            "sl": round(sl, 2),
+            "status": status,
+            "basis": buy_label,
+            "entry": round(buy_entry, 2),
+            "sl": round(buy_sl, 2),
             "tp1": round(tp1, 2),
             "tp2": round(tp2, 2),
-            "rr": round((tp2 - entry) / risk, 2),
+            "rr": round((tp2 - buy_entry) / risk, 2),
             "score": min(5, len(reasons)),
             "reasons": reasons,
         }
-    elif trend == "Bearish" and (bear_obs or bear_fvgs):
+    elif trend == "Bearish":
         checks["Order Flow Aligned"] = True
         reasons.append("Bearish Order Flow")
         if last_close >= equilibrium:
@@ -539,26 +586,22 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         if any("Bearish" in s["type"] for s in sweeps) or inducements:
             checks["Liquidity Sweep / IDM"] = True
             reasons.append("Sweep / IDM Confirmed")
-        checks["Active OB or FVG"] = True
+        checks["Active OB / OTE Zone"] = True
+        reasons.append(sell_label)
 
-        if bear_obs:
-            ref = bear_obs[-1]
-            entry, sl, basis = ref["bottom"], ref["top"] + atr_mult * atr_val, "Bearish Order Block"
-        else:
-            ref = bear_fvgs[-1]
-            entry, sl, basis = ref["ce"], ref["top"] + atr_mult * atr_val, "Bearish FVG (50%)"
-        reasons.append(basis)
-        risk = max(sl - entry, atr_val * 0.5)
-        tp1 = entry - rr_min * risk
-        tp2 = min(recent_low, entry - (rr_min + 1.0) * risk)
+        risk = max(sell_sl - sell_entry, atr_val * 0.5)
+        tp1 = sell_entry - rr_min * risk
+        tp2 = min(recent_low, sell_entry - (rr_min + 1.0) * risk)
+        status = "LIVE TRIGGER ZONE" if dist_sell_pct <= 0.25 else f"WAIT FOR RALLY ({dist_sell_pct:.2f}% away)"
         setup = {
             "direction": "SELL / SHORT",
-            "basis": basis,
-            "entry": round(entry, 2),
-            "sl": round(sl, 2),
+            "status": status,
+            "basis": sell_label,
+            "entry": round(sell_entry, 2),
+            "sl": round(sell_sl, 2),
             "tp1": round(tp1, 2),
             "tp2": round(tp2, 2),
-            "rr": round((entry - tp2) / risk, 2),
+            "rr": round((sell_entry - tp2) / risk, 2),
             "score": min(5, len(reasons)),
             "reasons": reasons,
         }
@@ -568,6 +611,8 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "trend": trend,
         "zone": zone,
         "equilibrium": equilibrium,
+        "live_candle_desc": live_candle_desc,
+        "roadmap": roadmap,
         "fvgs": fvgs,
         "order_blocks": order_blocks,
         "structure_events": structure_events,
@@ -579,153 +624,212 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
 
 
 # ---------------------------------------------------------------------------
-# Responsive Dual-Mode Chart (Mobile 440px vs Desktop 720px)
+# TradingView Lightweight Charts (Hands-Free Pinch/Scroll Zoom & Pan)
 # ---------------------------------------------------------------------------
-def build_clear_chart(
+def render_tradingview_chart(
     smc: dict,
-    label: str,
-    candle_count: int,
     is_mobile: bool,
     show_ob: bool,
     show_fvg: bool,
     show_sweeps: bool,
     show_structure: bool,
-) -> go.Figure:
-    effective_candles = min(candle_count, 35) if is_mobile else candle_count
-    df = smc["df"].tail(effective_candles)
-    x_start, x_end = df.index[0], df.index[-1]
+) -> None:
+    df = smc["df"].copy()
+    df = df[~df.index.duplicated(keep="last")].sort_index()
 
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.02, row_heights=[0.86, 0.14])
+    candles = []
+    volumes = []
+    for ts, row in df.iterrows():
+        t_sec = int(ts.timestamp())
+        o, h, l, c = float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"])
+        candles.append({"time": t_sec, "open": round(o, 2), "high": round(h, 2), "low": round(l, 2), "close": round(c, 2)})
+        if "Volume" in df.columns and not pd.isna(row["Volume"]):
+            volumes.append({
+                "time": t_sec,
+                "value": float(row["Volume"]),
+                "color": "rgba(0, 168, 107, 0.35)" if c >= o else "rgba(225, 29, 72, 0.35)",
+            })
 
-    fig.add_trace(
-        go.Candlestick(
-            x=df.index,
-            open=df["Open"],
-            high=df["High"],
-            low=df["Low"],
-            close=df["Close"],
-            name=label,
-            increasing=dict(line=dict(color="#006644", width=1.6), fillcolor="#00A86B"),
-            decreasing=dict(line=dict(color="#991B1B", width=1.6), fillcolor="#E11D48"),
-        ),
-        row=1,
-        col=1,
-    )
+    markers = []
+    if show_structure:
+        for ev in smc["structure_events"][-6:]:
+            is_bull = ev["direction"] == "Bullish"
+            markers.append({
+                "time": int(ev["time"].timestamp()),
+                "position": "aboveBar" if is_bull else "belowBar",
+                "color": "#1D63DC" if ev["label"] == "BOS" else "#7C3AED",
+                "shape": "arrowUp" if is_bull else "arrowDown",
+                "text": ev["label"],
+            })
+    if show_sweeps:
+        for sw in smc["sweeps"][-5:]:
+            is_bull = "Bullish" in sw["type"]
+            markers.append({
+                "time": int(sw["time"].timestamp()),
+                "position": "belowBar" if is_bull else "aboveBar",
+                "color": "#D97706",
+                "shape": "circle",
+                "text": "Sweep",
+            })
+    markers.sort(key=lambda m: m["time"])
 
-    if "Volume" in df.columns:
-        vol_colors = ["rgba(0, 168, 107, 0.35)" if c >= o else "rgba(225, 29, 72, 0.35)" for c, o in zip(df["Close"], df["Open"])]
-        fig.add_trace(go.Bar(x=df.index, y=df["Volume"], marker_color=vol_colors, name="Volume"), row=2, col=1)
+    price_lines = []
+    setup = smc["setup"]
+    roadmap = smc["roadmap"]
+    if setup:
+        price_lines.extend([
+            {"price": setup["entry"], "color": "#1D63DC", "lineWidth": 2, "lineStyle": 0, "title": "ENTRY"},
+            {"price": setup["sl"], "color": "#DC2626", "lineWidth": 2, "lineStyle": 2, "title": "STOP LOSS"},
+            {"price": setup["tp1"], "color": "#059669", "lineWidth": 1, "lineStyle": 3, "title": "TP1"},
+            {"price": setup["tp2"], "color": "#047857", "lineWidth": 2, "lineStyle": 0, "title": "TP2"},
+        ])
+    price_lines.extend([
+        {"price": roadmap["bsl_target"], "color": "#64748B", "lineWidth": 1, "lineStyle": 3, "title": "BSL High"},
+        {"price": roadmap["ssl_target"], "color": "#64748B", "lineWidth": 1, "lineStyle": 3, "title": "SSL Low"},
+    ])
 
     if show_ob:
         for ob in [o for o in smc["order_blocks"] if not o["mitigated"]][-2:]:
-            sx = max(ob["start"], x_start)
-            is_bull = "Bullish" in ob["type"]
-            col = "rgba(0, 168, 107, 0.15)" if is_bull else "rgba(225, 29, 72, 0.15)"
-            border = "#00875A" if is_bull else "#D92D20"
-            fig.add_shape(type="rect", x0=sx, x1=x_end, y0=ob["bottom"], y1=ob["top"], fillcolor=col, line=dict(color=border, width=1.4), row=1, col=1)
-            fig.add_annotation(
-                x=sx, y=ob["top"] if is_bull else ob["bottom"],
-                text=f" {ob['type']} ", showarrow=False, xanchor="left",
-                yanchor="bottom" if is_bull else "top",
-                font=dict(color=border, size=10 if is_mobile else 11), bgcolor="rgba(255,255,255,0.85)",
-                row=1, col=1,
-            )
+            col = "#00875A" if "Bullish" in ob["type"] else "#D92D20"
+            price_lines.append({"price": round(ob["top"], 2), "color": col, "lineWidth": 1, "lineStyle": 1, "title": f"{ob['type']} Top"})
+            price_lines.append({"price": round(ob["bottom"], 2), "color": col, "lineWidth": 1, "lineStyle": 1, "title": f"{ob['type']} Low"})
 
     if show_fvg:
         for fvg in [f for f in smc["fvgs"] if not f["mitigated"]][-2:]:
-            sx = max(fvg["start"], x_start)
-            is_bull = "Bullish" in fvg["type"]
-            col = "rgba(29, 99, 220, 0.14)" if is_bull else "rgba(245, 158, 11, 0.15)"
-            txt_col = "#1D63DC" if is_bull else "#B45309"
-            fig.add_shape(type="rect", x0=sx, x1=x_end, y0=fvg["bottom"], y1=fvg["top"], fillcolor=col, line=dict(color=txt_col, width=0.8, dash="dot"), row=1, col=1)
-            fig.add_annotation(
-                x=sx, y=fvg["ce"],
-                text=f" {fvg['type']} ", showarrow=False, xanchor="left",
-                font=dict(color=txt_col, size=10 if is_mobile else 11), bgcolor="rgba(255,255,255,0.8)",
-                row=1, col=1,
-            )
-
-    if show_structure:
-        visible_events = [e for e in smc["structure_events"] if e["time"] >= x_start][-3:]
-        for ev in visible_events:
-            sx = max(ev["origin_time"], x_start)
-            line_col = "#1D63DC" if ev["label"] == "BOS" else "#7C3AED"
-            fig.add_shape(type="line", x0=sx, x1=ev["time"], y0=ev["price"], y1=ev["price"], line=dict(color=line_col, width=1.8, dash="dash"), row=1, col=1)
-            fig.add_annotation(
-                x=ev["time"], y=ev["price"],
-                text=f" {ev['label']} ", showarrow=False, xanchor="right",
-                yanchor="bottom" if ev["direction"] == "Bullish" else "top",
-                font=dict(color="#FFFFFF", size=10), bgcolor=line_col,
-                row=1, col=1,
-            )
+            col = "#2563EB" if "Bullish" in fvg["type"] else "#D97706"
+            price_lines.append({"price": round(fvg["ce"], 2), "color": col, "lineWidth": 1, "lineStyle": 3, "title": f"{fvg['type']} 50%"})
 
     if show_sweeps:
-        for idm in smc["inducements"][-2:]:
-            sx = max(idm["start"], x_start)
-            ex = max(idm["end"], sx)
-            fig.add_shape(type="line", x0=sx, x1=ex, y0=idm["price"], y1=idm["price"], line=dict(color="#D97706", width=1.6, dash="dot"), row=1, col=1)
-            fig.add_annotation(x=sx, y=idm["price"], text=" IDM ", showarrow=False, xanchor="left", yanchor="top", font=dict(color="#FFFFFF", size=10), bgcolor="#D97706", row=1, col=1)
+        for idm in smc["inducements"][-1:]:
+            price_lines.append({"price": round(idm["price"], 2), "color": "#D97706", "lineWidth": 1, "lineStyle": 2, "title": "IDM"})
 
-        recent_sweeps = [s for s in smc["sweeps"] if s["time"] >= x_start][-3:]
-        if recent_sweeps:
-            fig.add_trace(
-                go.Scatter(
-                    x=[s["time"] for s in recent_sweeps],
-                    y=[s["price"] for s in recent_sweeps],
-                    mode="markers+text",
-                    marker=dict(symbol="diamond", size=11, color="#1D63DC", line=dict(color="#FFFFFF", width=2)),
-                    text=["Sweep" for _ in recent_sweeps],
-                    textposition="top center",
-                    textfont=dict(color="#0B2545", size=11),
-                    name="Fake Breakout",
-                ),
-                row=1,
-                col=1,
-            )
+    chart_height = 460 if is_mobile else 640
+    initial_bars = 35 if is_mobile else 60
 
-    setup = smc["setup"]
-    if setup:
-        badge_size = 10 if is_mobile else 12
-        fig.add_hline(y=setup["entry"], line_color="#1D63DC", line_width=2.3, annotation_text=f" ENT {setup['entry']:,.2f} ", annotation_position="right", annotation_bgcolor="#1D63DC", annotation_font=dict(color="#FFFFFF", size=badge_size), row=1, col=1)
-        fig.add_hline(y=setup["sl"], line_color="#DC2626", line_width=2.0, line_dash="dash", annotation_text=f" SL {setup['sl']:,.2f} ", annotation_position="right", annotation_bgcolor="#DC2626", annotation_font=dict(color="#FFFFFF", size=badge_size), row=1, col=1)
-        fig.add_hline(y=setup["tp1"], line_color="#059669", line_width=1.6, line_dash="dot", annotation_text=f" TP1 {setup['tp1']:,.2f} ", annotation_position="right", annotation_bgcolor="#059669", annotation_font=dict(color="#FFFFFF", size=badge_size), row=1, col=1)
-        fig.add_hline(y=setup["tp2"], line_color="#047857", line_width=2.3, annotation_text=f" TP2 {setup['tp2']:,.2f} ", annotation_position="right", annotation_bgcolor="#047857", annotation_font=dict(color="#FFFFFF", size=badge_size), row=1, col=1)
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+      <style>
+        body {{ margin: 0; padding: 0; background: #FFFFFF; font-family: Inter, -apple-system, sans-serif; }}
+        .tv-toolbar {{
+          display: flex; justify-content: space-between; align-items: center;
+          padding: 8px 12px; background: #F8FAFC; border-bottom: 1px solid #DCE6F5;
+          font-size: 12px; color: #0B2545;
+        }}
+        .tv-btns button {{
+          background: #FFFFFF; border: 1px solid #CBD9EE; color: #0B2545;
+          padding: 4px 10px; border-radius: 6px; cursor: pointer; font-weight: 600; margin-left: 6px;
+        }}
+        .tv-btns button:hover {{ border-color: #1D63DC; color: #1D63DC; }}
+        #tv-chart {{ width: 100%; height: {chart_height}px; }}
+      </style>
+    </head>
+    <body>
+      <div class="tv-toolbar">
+        <span><b>TradingView Interactive Chart</b> — Scroll/Pinch to Zoom • Drag to Pan • Double-Click Axis to Auto-Fit</span>
+        <div class="tv-btns">
+          <button onclick="zoomBars(30)">Zoom In</button>
+          <button onclick="zoomBars(80)">Zoom Out</button>
+          <button onclick="chart.timeScale().fitContent()">Fit All</button>
+        </div>
+      </div>
+      <div id="tv-chart"></div>
+      <script>
+        const candles = {json.dumps(candles)};
+        const volumes = {json.dumps(volumes)};
+        const markers = {json.dumps(markers)};
+        const priceLines = {json.dumps(price_lines)};
 
-    fig.update_layout(
-        template="plotly_white",
-        paper_bgcolor="#FFFFFF",
-        plot_bgcolor="#FFFFFF",
-        font=dict(color="#0B2545", size=11 if is_mobile else 13),
-        height=440 if is_mobile else 700,
-        margin=dict(l=6, r=88 if is_mobile else 125, t=24, b=10),
-        xaxis_rangeslider_visible=False,
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0),
-        dragmode="pan",
-    )
-    fig.update_xaxes(gridcolor="#EBF1FA", showline=True, linecolor="#DCE6F5")
-    fig.update_yaxes(side="right", gridcolor="#EBF1FA", showline=True, linecolor="#DCE6F5", tickfont=dict(size=10 if is_mobile else 12))
-    return fig
+        const chart = LightweightCharts.createChart(document.getElementById('tv-chart'), {{
+          layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#0B2545' }},
+          grid: {{ vertLines: {{ color: '#EBF1FA' }}, horzLines: {{ color: '#EBF1FA' }} }},
+          crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
+          rightPriceScale: {{ borderColor: '#DCE6F5' }},
+          timeScale: {{ borderColor: '#DCE6F5', timeVisible: true, secondsVisible: false }},
+          handleScroll: {{ mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true }},
+          handleScale: {{ axisPressedMouseMove: true, mouseWheel: true, pinch: true }},
+        }});
+
+        const candleSeries = chart.addCandlestickSeries({{
+          upColor: '#00A86B',
+          downColor: '#E11D48',
+          borderUpColor: '#006644',
+          borderDownColor: '#991B1B',
+          wickUpColor: '#006644',
+          wickDownColor: '#991B1B',
+        }});
+        candleSeries.setData(candles);
+
+        if (volumes.length > 0) {{
+          const volSeries = chart.addHistogramSeries({{
+            priceFormat: {{ type: 'volume' }},
+            priceScaleId: '',
+          }});
+          volSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.84, bottom: 0 }} }});
+          volSeries.setData(volumes);
+        }}
+
+        if (markers.length > 0) {{
+          candleSeries.setMarkers(markers);
+        }}
+
+        priceLines.forEach(pl => {{
+          candleSeries.createPriceLine({{
+            price: pl.price,
+            color: pl.color,
+            lineWidth: pl.lineWidth,
+            lineStyle: pl.lineStyle,
+            axisLabelVisible: true,
+            title: pl.title,
+          }});
+        }});
+
+        function zoomBars(count) {{
+          const total = candles.length;
+          if (total > count) {{
+            chart.timeScale().setVisibleLogicalRange({{ from: total - count, to: total + 2 }});
+          }} else {{
+            chart.timeScale().fitContent();
+          }}
+        }}
+        zoomBars({initial_bars});
+
+        window.addEventListener('resize', () => {{
+          chart.applyOptions({{ width: document.getElementById('tv-chart').clientWidth }});
+        }});
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=chart_height + 46, scrolling=False)
 
 
 # ---------------------------------------------------------------------------
-# App State & Hero Header with Dual-Mode Selector
+# App State, Global API Key Resolution & Hero Header
 # ---------------------------------------------------------------------------
 if "active_label" not in st.session_state:
     st.session_state.active_label = "Nifty 50"
 if "active_ticker" not in st.session_state:
     st.session_state.active_ticker = "^NSEI"
+if "ai_trade_verdict" not in st.session_state:
+    st.session_state.ai_trade_verdict = ""
+if "ai_news_summary" not in st.session_state:
+    st.session_state.ai_news_summary = ""
+
+global_gemini_key, has_global_key = get_global_gemini_key()
 
 st.markdown(
     """
     <div class="hero-banner">
         <p class="hero-title">💎 BluePeak SMC &amp; AI Terminal</p>
-        <div class="hero-sub">Dual Mobile/Desktop Preview • Auto-Drawn SMC Lines • Gemini AI Trade Confidence • 1-Click WhatsApp Share</div>
+        <div class="hero-sub">TradingView Interactive Charts • Forward-Looking SMC Roadmap • On-Demand Gemini AI • 1-Click WhatsApp Share</div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# Dual-Mode + Timeframe + Auto-Refresh Bar
 top_m1, top_m2, top_m3, top_m4 = st.columns([1.4, 1.0, 1.2, 0.9])
 view_mode = top_m1.radio("Layout Mode", ["💻 Desktop View", "📱 Mobile View"], horizontal=True, label_visibility="collapsed")
 is_mobile = "Mobile" in view_mode
@@ -737,7 +841,6 @@ if top_m4.button("🔄 Refresh", use_container_width=True):
 period_map = {"1m": "1d", "5m": "5d", "15m": "1mo", "1h": "3mo"}
 period = period_map[interval]
 
-# Quick Market Buttons (2 rows on Mobile, 1 row on Desktop)
 if is_mobile:
     r1 = st.columns(3)
     r2 = st.columns(3)
@@ -750,24 +853,27 @@ for idx, (m_name, m_ticker) in enumerate(CORE_MARKETS.items()):
     if all_slots[idx].button(m_name, use_container_width=True, type=btn_type):
         st.session_state.active_label = m_name
         st.session_state.active_ticker = m_ticker
+        st.session_state.ai_trade_verdict = ""
+        st.session_state.ai_news_summary = ""
         st.rerun()
 
 with all_slots[-1]:
     custom_t = st.text_input("Custom", placeholder="SBIN.NS", label_visibility="collapsed").strip().upper()
-    if custom_t:
+    if custom_t and custom_t != st.session_state.active_ticker:
         st.session_state.active_label = custom_t
         st.session_state.active_ticker = custom_t
+        st.session_state.ai_trade_verdict = ""
+        st.session_state.ai_news_summary = ""
 
 with st.sidebar:
     st.header("⚙️ Chart & AI Settings")
-    candle_count = st.slider("Candles Visible (Desktop Zoom)", 30, 100, 50, 5)
     swing_lookback = st.slider("Swing Sensitivity", 3, 10, 5)
     rr_min = st.slider("Minimum R:R (Target 1)", 1.5, 4.0, 2.0, 0.5)
     atr_mult = st.slider("Stop-Loss ATR Buffer", 0.05, 0.50, 0.15, 0.05)
 
     show_ob = st.checkbox("Show Order Blocks (OB)", value=True)
     show_fvg = st.checkbox("Show Fair Value Gaps (FVG)", value=True)
-    show_structure = st.checkbox("Show BOS / CHoCH Lines", value=True)
+    show_structure = st.checkbox("Show BOS / CHoCH Markers", value=True)
     show_sweeps = st.checkbox("Show IDM & Fake Breakouts", value=True)
 
     st.divider()
@@ -776,10 +882,14 @@ with st.sidebar:
     risk_pct = st.slider("Risk per Trade (%)", 0.5, 5.0, 1.0, 0.5)
 
     st.divider()
-    st.subheader("🤖 Gemini AI Analysis")
+    st.subheader("🤖 Gemini AI (On-Demand)")
     feed_choice = st.selectbox("News Feed", list(DEFAULT_RSS_FEEDS.keys()))
     news_lang = st.selectbox("AI Language", ["Tenglish (Telugu + English)", "English"])
-    gemini_key = st.text_input("Gemini Free API Key", type="password", value=get_secret_or_env("GEMINI_API_KEY"))
+    if has_global_key:
+        st.success("✅ Gemini AI Ready for All Browsers (Secrets)")
+        gemini_key = global_gemini_key
+    else:
+        gemini_key = st.text_input("Gemini Free API Key (or set in Streamlit Secrets)", type="password", value="")
 
 
 def render_live_terminal() -> None:
@@ -796,7 +906,6 @@ def render_live_terminal() -> None:
     prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else last_price
     delta = last_price - prev_price
 
-    # Responsive KPI Strip
     if is_mobile:
         m1, m2 = st.columns(2)
         m1.metric(f"{label}", f"{last_price:,.2f}", f"{delta:+,.2f}")
@@ -812,6 +921,7 @@ def render_live_terminal() -> None:
         m4.metric("Live Sync", dt.datetime.now().strftime("%H:%M:%S"))
 
     setup = smc["setup"]
+    roadmap = smc["roadmap"]
     wa_url = build_whatsapp_share_url(label, ticker, interval, last_price, smc)
 
     if setup:
@@ -820,25 +930,25 @@ def render_live_terminal() -> None:
         qty = int(risk_amount // risk_per_unit)
 
         st.markdown(
-            f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — Confluence: <b>{setup['score']}/5</b> "
-            f"&nbsp;|&nbsp; Qty: <b>{max(qty, 1)}</b> (Risk: {risk_amount:,.0f}) "
+            f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{setup['status']}</b> "
+            f"&nbsp;|&nbsp; Confluence: <b>{setup['score']}/5</b> &nbsp;|&nbsp; Qty: <b>{max(qty, 1)}</b> "
             f"&nbsp;|&nbsp; {', '.join(setup['reasons'])}</div>",
             unsafe_allow_html=True,
         )
 
         if is_mobile:
             s1, s2 = st.columns(2)
-            s1.metric("Entry Price", f"{setup['entry']:,.2f}")
+            s1.metric("Upcoming Entry", f"{setup['entry']:,.2f}")
             s2.metric("Stop-Loss", f"{setup['sl']:,.2f}")
             s3, s4 = st.columns(2)
             s3.metric("Target 1", f"{setup['tp1']:,.2f}")
-            s4.metric("Target 2 (R:R " + str(setup['rr']) + ")", f"{setup['tp2']:,.2f}")
+            s4.metric(f"Target 2 (R:R {setup['rr']})", f"{setup['tp2']:,.2f}")
             st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
         else:
             col_metrics, col_wa = st.columns([4.2, 1.2])
             with col_metrics:
                 s1, s2, s3, s4, s5 = st.columns(5)
-                s1.metric("Entry Price", f"{setup['entry']:,.2f}")
+                s1.metric("Upcoming Entry", f"{setup['entry']:,.2f}")
                 s2.metric("Stop-Loss", f"{setup['sl']:,.2f}")
                 s3.metric("Target 1", f"{setup['tp1']:,.2f}")
                 s4.metric("Target 2", f"{setup['tp2']:,.2f}")
@@ -846,31 +956,47 @@ def render_live_terminal() -> None:
             with col_wa:
                 st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
     else:
-        st.info("⏳ No clean Order Block or FVG setup right now. Wait for a Liquidity Sweep or Break of Structure.")
+        st.info("⏳ Neutral Order Flow right now. Use the Upcoming Market Roadmap below to plan your next Buy/Sell zone.")
         st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share Update on WhatsApp</a>', unsafe_allow_html=True)
 
-    # Gemini AI Market + Trade Confidence Verdict
-    if gemini_key:
-        headlines_t = tuple(n["title"] for n in news_items)
-        setup_str = json.dumps(setup) if setup else "No active setup yet"
-        verdict = analyze_trade_with_gemini(
-            label, ticker, interval, round(last_price, 2), smc["trend"], smc["zone"],
-            setup_str, headlines_t, gemini_key, news_lang,
-        )
-        if verdict:
-            st.markdown(
-                f"<div class='ai-verdict-card'><b>🤖 Gemini AI Trade Confidence Verdict</b><br>{verdict}</div>",
-                unsafe_allow_html=True,
-            )
+    st.markdown(
+        f"<div class='roadmap-card'><b>🔮 Upcoming Market Roadmap (Where to Trade Next):</b><br>"
+        f"🟢 <b>Next Buy Zone:</b> {roadmap['buy_zone']} &nbsp;<i>({roadmap['dist_buy_pct']}% below live price)</i><br>"
+        f"🔴 <b>Next Sell Zone:</b> {roadmap['sell_zone']} &nbsp;<i>({roadmap['dist_sell_pct']}% above live price)</i><br>"
+        f"🧲 <b>Liquidity Magnets:</b> Upper BSL <code>{roadmap['bsl_target']:,.2f}</code> &nbsp;|&nbsp; Lower SSL <code>{roadmap['ssl_target']:,.2f}</code></div>",
+        unsafe_allow_html=True,
+    )
 
-    # Pre-Trade Checklist
+    # On-Demand Gemini AI Button (never runs automatically during live refresh)
+    ai_col1, ai_col2 = st.columns([2, 3])
+    with ai_col1:
+        if st.button("🤖 Analyze Market with Gemini AI", use_container_width=True, type="primary"):
+            if not gemini_key:
+                st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
+            else:
+                with st.spinner("Gemini AI is analyzing the forming chart..."):
+                    headlines_t = tuple(n["title"] for n in news_items)
+                    roadmap_str = json.dumps({"setup": setup, "roadmap": roadmap})
+                    st.session_state.ai_trade_verdict = analyze_upcoming_market_with_gemini(
+                        label, ticker, interval, round(last_price, 2), smc["trend"], smc["zone"],
+                        smc["live_candle_desc"], roadmap_str, headlines_t, gemini_key, news_lang,
+                    )
+    with ai_col2:
+        if st.session_state.ai_trade_verdict and st.button("Clear AI Analysis", use_container_width=False):
+            st.session_state.ai_trade_verdict = ""
+
+    if st.session_state.ai_trade_verdict:
+        st.markdown(
+            f"<div class='ai-verdict-card'><b>🤖 Gemini AI Upcoming Trade Suggestion</b><br>{st.session_state.ai_trade_verdict}</div>",
+            unsafe_allow_html=True,
+        )
+
     chk_cols = st.columns(2 if is_mobile else 4)
     for idx, (cname, passed) in enumerate(smc["checks"].items()):
         chk_cols[idx % (2 if is_mobile else 4)].write(f"{'✅' if passed else '⏳'} **{cname}**")
 
-    # Responsive Chart
-    fig = build_clear_chart(smc, label, candle_count, is_mobile, show_ob, show_fvg, show_sweeps, show_structure)
-    st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": not is_mobile})
+    # TradingView Lightweight Interactive Chart
+    render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure)
 
 
 run_every_map = {"Off": None, "5 sec": 5, "10 sec": 10, "30 sec": 30}
@@ -885,11 +1011,10 @@ if hasattr(st, "fragment") and run_every_val is not None:
 else:
     render_live_terminal()
 
-# Bottom Tabs: Today's Trending Stocks + Gemini AI Market News
 tab_trending, tab_news = st.tabs(["🔥 Today's Trending Stocks", "🤖 Gemini AI & Daily News"])
 
 with tab_trending:
-    st.caption("Click any trending stock to load its live Blue & White SMC chart and Entry/SL/Target levels.")
+    st.caption("Click any trending stock to load its live TradingView-style SMC chart and upcoming Entry/SL/Target zones.")
     trend_df = scan_trending_stocks()
     if trend_df.empty:
         st.write("Trending scan unavailable right now.")
@@ -902,6 +1027,7 @@ with tab_trending:
                 if c2.button("Chart", key=f"btn_{row['Ticker']}", use_container_width=True):
                     st.session_state.active_label = row["Stock"]
                     st.session_state.active_ticker = row["Ticker"]
+                    st.session_state.ai_trade_verdict = ""
                     st.rerun()
             else:
                 c_name, c_price, c_chg, c_vol, c_btn = st.columns([2, 1.2, 1.2, 1.2, 1.2])
@@ -913,18 +1039,22 @@ with tab_trending:
                 if c_btn.button("View Chart", key=f"btn_{row['Ticker']}", use_container_width=True):
                     st.session_state.active_label = row["Stock"]
                     st.session_state.active_ticker = row["Ticker"]
+                    st.session_state.ai_trade_verdict = ""
                     st.rerun()
 
 with tab_news:
     news_items = fetch_news(st.session_state.active_ticker, feed_choice)
-    if gemini_key and news_items:
-        headlines_t = tuple(n["title"] for n in news_items)
-        with st.spinner("Gemini AI is reading today's market news..."):
-            ai_summary = summarize_news_with_gemini(headlines_t, st.session_state.active_ticker, gemini_key, news_lang)
-        if ai_summary:
-            st.success(ai_summary)
-    elif not gemini_key:
-        st.info("Add your free Google Gemini API Key in the sidebar (or Streamlit Secrets as `GEMINI_API_KEY`) to unlock AI trade verdicts and news summaries.")
+    if st.button("🤖 Summarize News with Gemini AI", type="primary"):
+        if not gemini_key:
+            st.warning("Save `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
+        elif news_items:
+            headlines_t = tuple(n["title"] for n in news_items)
+            with st.spinner("Gemini AI is reading today's market news..."):
+                st.session_state.ai_news_summary = summarize_news_with_gemini(
+                    headlines_t, st.session_state.active_ticker, gemini_key, news_lang
+                )
+    if st.session_state.ai_news_summary:
+        st.success(st.session_state.ai_news_summary)
 
     bull_c = sum(1 for n in news_items if n["sentiment"] == "Bullish")
     bear_c = sum(1 for n in news_items if n["sentiment"] == "Bearish")
