@@ -509,6 +509,183 @@ def detect_price_action(df: pd.DataFrame) -> dict:
     }
 
 
+def detect_binary_psychology(df: pd.DataFrame) -> dict:
+    """
+    Binary Candlestick Psychology rules:
+    1. Market Type: Trending vs Ranging vs Stuck/Stack (R-G-R-G chop -> AVOID)
+    2. Pure Doji (Open ~= Close) 1st Breakout (works ONCE per Doji)
+    3. Exhaustion Candle (abnormally big shaved candle with no wicks -> AVOID / Reversal risk)
+    """
+    atr = compute_atr(df)
+    atr_val = float(atr.iloc[-1]) if len(atr) else 0.0001
+
+    # 1. Market Type (last 12 candles)
+    win = df.tail(12)
+    dirs = [1 if float(r["Close"]) >= float(r["Open"]) else -1 for _, r in win.iterrows()]
+    flips = sum(1 for i in range(1, len(dirs)) if dirs[i] != dirs[i - 1])
+    flip_ratio = flips / max(len(dirs) - 1, 1)
+    net_move = abs(float(win["Close"].iloc[-1]) - float(win["Open"].iloc[0]))
+    total_range = float(win["High"].max() - win["Low"].min())
+
+    if flip_ratio >= 0.72 and net_move < max(total_range * 0.35, 1e-9):
+        market_type = "Stuck / Choppy (AVOID)"
+        market_ok = False
+    elif net_move >= max(total_range * 0.55, 1e-9):
+        market_type = "Trending Market"
+        market_ok = True
+    else:
+        market_type = "Ranging Market (SNR)"
+        market_ok = True
+
+    # 2. Exhaustion Candle Check on latest candle
+    o_last, h_last, l_last, c_last = [float(df[k].iloc[-1]) for k in ("Open", "High", "Low", "Close")]
+    body_last = abs(c_last - o_last)
+    rng_last = max(h_last - l_last, 1e-9)
+    upper_w = h_last - max(o_last, c_last)
+    lower_w = min(o_last, c_last) - l_last
+    is_exhaustion = (
+        body_last > max(atr_val * 1.8, 1e-9)
+        and upper_w <= body_last * 0.15
+        and lower_w <= body_last * 0.15
+    )
+
+    # 3. Pure Doji 1st Breakout Check (scan last 6 candles before current)
+    doji_signal = "NONE"
+    doji_high, doji_low = None, None
+    look_start = max(0, len(df) - 7)
+    for i in range(len(df) - 2, look_start - 1, -1):
+        oi, hi, li, ci = [float(df[k].iloc[i]) for k in ("Open", "High", "Low", "Close")]
+        rng_i = max(hi - li, 1e-9)
+        if abs(ci - oi) <= rng_i * 0.08:
+            # Check if any candle between i+1 and len(df)-2 already broke it (only works ONCE)
+            prior_broke = False
+            for j in range(i + 1, len(df) - 1):
+                cj = float(df["Close"].iloc[j])
+                if cj > hi or cj < li:
+                    prior_broke = True
+                    break
+            if not prior_broke:
+                doji_high, doji_low = hi, li
+                if c_last > hi:
+                    doji_signal = "1st Doji Breakout CALL"
+                elif c_last < li:
+                    doji_signal = "1st Doji Breakout PUT"
+                else:
+                    doji_signal = "Pure Doji Waiting Breakout"
+            break
+
+    # 4. Sure-Shot Patterns (Double Hammer & 3-Candle Headless Ice Cream Stick near S&R)
+    snr_high = float(df["High"].tail(40).max())
+    snr_low = float(df["Low"].tail(40).min())
+    snr_tol = max((snr_high - snr_low) * 0.22, atr_val * 1.2)
+    sureshot = "NONE"
+
+    if len(df) >= 3:
+        c_rows = [df.iloc[-3], df.iloc[-2], df.iloc[-1]]
+        is_g = [float(r["Close"]) > float(r["Open"]) for r in c_rows]
+        is_r = [float(r["Close"]) < float(r["Open"]) for r in c_rows]
+
+        def is_hammer_bar(r) -> bool:
+            o, h, l, c = float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"])
+            b = max(abs(c - o), 1e-9)
+            lw = min(o, c) - l
+            uw = h - max(o, c)
+            return max(lw, uw) >= b * 1.8
+
+        # Pattern 1 & 2: Double Hammer near Resistance / Support
+        if is_g[1] and is_g[2] and is_hammer_bar(c_rows[1]) and is_hammer_bar(c_rows[2]) and (snr_high - float(c_rows[2]["Close"])) <= snr_tol:
+            sureshot = "Double Green Hammer PUT"
+        elif is_r[1] and is_r[2] and is_hammer_bar(c_rows[1]) and is_hammer_bar(c_rows[2]) and (float(c_rows[2]["Close"]) - snr_low) <= snr_tol:
+            sureshot = "Double Red Hammer CALL"
+        else:
+            # Pattern 3 & 4: 3 Same-Color Candles + Headless Ice Cream Stick on 3rd candle
+            o3, h3, l3, c3 = [float(c_rows[2][k]) for k in ("Open", "High", "Low", "Close")]
+            r3 = max(h3 - l3, 1e-9)
+            b3 = abs(c3 - o3)
+            uw3 = h3 - max(o3, c3)
+            lw3 = min(o3, c3) - l3
+            if all(is_g) and uw3 <= r3 * 0.10 and lw3 >= max(b3 * 0.35, r3 * 0.25) and (snr_high - c3) <= snr_tol:
+                sureshot = "3-Green Ice Cream PUT"
+            elif all(is_r) and lw3 <= r3 * 0.10 and uw3 >= max(b3 * 0.35, r3 * 0.25) and (c3 - snr_low) <= snr_tol:
+                sureshot = "3-Red Ice Cream CALL"
+
+    # 5. FFLC (Fulfill Last Candle) Reversal Strategy
+    fflc_signal = "NONE"
+    if len(df) >= 4:
+        if c_last > o_last:
+            # Find most recent Red candle in last 6 bars and check if current Green candle just fulfilled its High
+            for k in range(len(df) - 2, max(-1, len(df) - 7), -1):
+                ok, hk, lk, ck = [float(df[x].iloc[k]) for x in ("Open", "High", "Low", "Close")]
+                if ck < ok and (ok - ck) >= atr_val * 0.5:
+                    prev_max_c = max(float(df["Close"].iloc[m]) for m in range(k + 1, len(df) - 1)) if k + 1 < len(df) - 1 else -1e9
+                    if c_last >= hk and prev_max_c < hk:
+                        fflc_signal = "FFLC Bearish PUT"
+                    break
+        elif c_last < o_last:
+            for k in range(len(df) - 2, max(-1, len(df) - 7), -1):
+                ok, hk, lk, ck = [float(df[x].iloc[k]) for x in ("Open", "High", "Low", "Close")]
+                if ck > ok and (ck - ok) >= atr_val * 0.5:
+                    prev_min_c = min(float(df["Close"].iloc[m]) for m in range(k + 1, len(df) - 1)) if k + 1 < len(df) - 1 else 1e9
+                    if c_last <= lk and prev_min_c > lk:
+                        fflc_signal = "FFLC Bullish CALL"
+                    break
+
+    # 6. Second Candle Continuation Strategy (1st confirmation candle just closed -> enter on 2nd)
+    second_candle = "NONE"
+    if len(df) >= 3:
+        o_prev, c_prev = float(df["Open"].iloc[-2]), float(df["Close"].iloc[-2])
+        ema20_val = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+        if c_last > o_last and c_prev < o_prev and c_last > ema20_val:
+            second_candle = "2nd Candle CALL (Healthy)" if lower_w <= rng_last * 0.08 else "2nd Candle CALL"
+        elif c_last < o_last and c_prev > o_prev and c_last < ema20_val:
+            second_candle = "2nd Candle PUT (Healthy)" if upper_w <= rng_last * 0.08 else "2nd Candle PUT"
+
+    # 7. Shorts Strategies: Sureshot Pullback, Range Box Breakout & Expanding Momentum
+    shorts_signal = "NONE"
+    if len(df) >= 10:
+        ema20_val = float(df["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+        o_m2, h_m2, l_m2, c_m2 = [float(df[k].iloc[-2]) for k in ("Open", "High", "Low", "Close")]
+        b_m2 = max(abs(c_m2 - o_m2), 1e-9)
+        uw_m2 = h_m2 - max(o_m2, c_m2)
+        lw_m2 = min(o_m2, c_m2) - l_m2
+        b_prev = abs(c_m2 - o_m2)
+
+        # (a) Sureshot Pullback (9i6OVayGzbA)
+        if c_last > ema20_val and c_m2 < o_m2 and uw_m2 >= b_m2 * 1.4 and c_last > o_last:
+            shorts_signal = "Pullback Sureshot CALL"
+        elif c_last < ema20_val and c_m2 > o_m2 and lw_m2 >= b_m2 * 1.4 and c_last < o_last:
+            shorts_signal = "Pullback Sureshot PUT"
+        else:
+            # (b) Range Box Breakout (rObz8iSe2zY)
+            box = df.iloc[-10:-1]
+            box_hi, box_lo = float(box["High"].max()), float(box["Low"].min())
+            if (box_hi - box_lo) <= max(atr_val * 2.5, 1e-9):
+                if c_last > box_hi and (c_last - o_last) > atr_val * 0.5:
+                    shorts_signal = "Range Box Breakout CALL"
+                elif c_last < box_lo and (o_last - c_last) > atr_val * 0.5:
+                    shorts_signal = "Range Box Breakout PUT"
+
+            # (c) Expanding Momentum Continuation with Untouched Target (5K_5JvYN5tI)
+            if shorts_signal == "NONE" and not is_exhaustion:
+                if c_last > o_last and c_m2 > o_m2 and body_last > b_prev * 1.15 and lower_w <= rng_last * 0.10 and (snr_high - c_last) > atr_val * 0.5:
+                    shorts_signal = "Expanding Momentum CALL"
+                elif c_last < o_last and c_m2 < o_m2 and body_last > b_prev * 1.15 and upper_w <= rng_last * 0.10 and (c_last - snr_low) > atr_val * 0.5:
+                    shorts_signal = "Expanding Momentum PUT"
+
+    return {
+        "market_type": market_type,
+        "market_ok": market_ok,
+        "is_exhaustion": is_exhaustion,
+        "doji_signal": doji_signal,
+        "doji_high": round(doji_high, 5) if doji_high is not None else None,
+        "doji_low": round(doji_low, 5) if doji_low is not None else None,
+        "sureshot": sureshot,
+        "fflc_signal": fflc_signal,
+        "second_candle": second_candle,
+        "shorts_signal": shorts_signal,
+    }
+
+
 def detect_swings(df: pd.DataFrame, lookback: int = 5) -> tuple[list[dict], list[dict]]:
     sh, sl = [], []
     highs, lows, idx = df["High"].values, df["Low"].values, df.index
@@ -526,6 +703,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
     df = df.copy()
     df["ATR"] = compute_atr(df)
     pa = detect_price_action(df)
+    bin_psych = detect_binary_psychology(df)
     swing_highs, swing_lows = detect_swings(df, swing_lookback)
 
     fvgs = []
@@ -774,7 +952,58 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         put_score += 1
         put_reasons.append("Bearish Sweep")
 
-    if call_score >= 3 and call_score > put_score:
+    if bin_psych["doji_signal"] == "1st Doji Breakout CALL":
+        call_score += 2
+        call_reasons.append("1st Pure Doji Breakout")
+    elif bin_psych["doji_signal"] == "1st Doji Breakout PUT":
+        put_score += 2
+        put_reasons.append("1st Pure Doji Breakout")
+
+    if "CALL" in bin_psych["sureshot"]:
+        call_score += 2
+        call_reasons.append(bin_psych["sureshot"])
+    elif "PUT" in bin_psych["sureshot"]:
+        put_score += 2
+        put_reasons.append(bin_psych["sureshot"])
+
+    if "CALL" in bin_psych["fflc_signal"]:
+        call_score += 2
+        call_reasons.append(bin_psych["fflc_signal"])
+    elif "PUT" in bin_psych["fflc_signal"]:
+        put_score += 2
+        put_reasons.append(bin_psych["fflc_signal"])
+
+    if "CALL" in bin_psych["second_candle"]:
+        call_score += 2
+        call_reasons.append(bin_psych["second_candle"])
+    elif "PUT" in bin_psych["second_candle"]:
+        put_score += 2
+        put_reasons.append(bin_psych["second_candle"])
+
+    if "CALL" in bin_psych["shorts_signal"]:
+        call_score += 2
+        call_reasons.append(bin_psych["shorts_signal"])
+    elif "PUT" in bin_psych["shorts_signal"]:
+        put_score += 2
+        put_reasons.append(bin_psych["shorts_signal"])
+
+    if not bin_psych["market_ok"]:
+        binary_signal = {
+            "call_put": "AVOID / WAIT — Stuck Choppy Market (R-G-R-G)",
+            "side": "WAIT",
+            "confidence": 1,
+            "entry_trigger": "Skip trades until market forms a clean Trend or Ranging SNR",
+            "reasons": ["Stuck linear market detected"],
+        }
+    elif bin_psych["is_exhaustion"]:
+        binary_signal = {
+            "call_put": "AVOID / WAIT — Exhaustion Candle Detected",
+            "side": "WAIT",
+            "confidence": 1,
+            "entry_trigger": "Abnormally big shaved candle signals exhaustion / reversal risk",
+            "reasons": ["Buyer/Seller Exhaustion Candle"],
+        }
+    elif call_score >= 3 and call_score > put_score:
         binary_signal = {
             "call_put": "CALL (HIGHER) — 1m Expiry",
             "side": "CALL",
@@ -808,6 +1037,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         "live_candle_desc": live_candle_desc,
         "roadmap": roadmap,
         "binary_signal": binary_signal,
+        "binary_psychology": bin_psych,
         "fvgs": fvgs,
         "order_blocks": order_blocks,
         "structure_events": structure_events,
@@ -919,6 +1149,10 @@ def render_tradingview_chart(
             price_lines.append({"price": last_close, "color": "#059669", "lineWidth": 2, "lineStyle": 0, "title": "1m CALL ENTRY"})
         elif bin_sig["side"] == "PUT":
             price_lines.append({"price": last_close, "color": "#E11D48", "lineWidth": 2, "lineStyle": 0, "title": "1m PUT ENTRY"})
+        bp = smc["binary_psychology"]
+        if bp["doji_high"] is not None and bp["doji_low"] is not None:
+            price_lines.append({"price": bp["doji_high"], "color": "#7C3AED", "lineWidth": 1, "lineStyle": 2, "title": "Doji High"})
+            price_lines.append({"price": bp["doji_low"], "color": "#7C3AED", "lineWidth": 1, "lineStyle": 2, "title": "Doji Low"})
     elif setup:
         price_lines.extend([
             {"price": setup["entry"], "color": "#1D63DC", "lineWidth": 2, "lineStyle": 0, "title": "ENTRY"},
@@ -1529,10 +1763,11 @@ else:
         with col_wa:
             st.markdown(f'<a class="wa-share-btn" href="{wa_bin_url}" target="_blank">📲 Share 1m Signal</a>', unsafe_allow_html=True)
 
+        bp = smc["binary_psychology"]
+        ex_text = "⚠️ Exhaustion Candle (Avoid Continuation!)" if bp["is_exhaustion"] else "✅ Normal Candle Size"
         st.markdown(
-            f"<div class='pa-card'><b>📊 1m Price Action Strategy:</b> <b>{pa['signal']}</b> "
-            f"&nbsp;|&nbsp; Candle Pattern: <b>{pa['pattern']}</b> "
-            f"&nbsp;|&nbsp; Trend: <b>{pa['ema_trend']}</b></div>",
+            f"<div class='pa-card'><b>📊 1m Price Action &amp; Psychology:</b> <b>{pa['signal']}</b> ({pa['pattern']})<br>"
+            f"🧭 <b>Market Type:</b> {bp['market_type']} &nbsp;|&nbsp; 🕯️ <b>Doji:</b> {bp['doji_signal']} &nbsp;|&nbsp; 🎯 <b>Pattern:</b> {bp['sureshot']}<br>🔄 <b>FFLC:</b> {bp['fflc_signal']} &nbsp;|&nbsp; 2️⃣ <b>2nd Candle:</b> {bp['second_candle']} &nbsp;|&nbsp; ⚡ <b>Setup:</b> {bp['shorts_signal']} &nbsp;|&nbsp; {ex_text}</div>",
             unsafe_allow_html=True,
         )
 
