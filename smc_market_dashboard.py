@@ -477,6 +477,74 @@ def format_recent_candles(df: pd.DataFrame, n: int = 10) -> str:
     return " | ".join(lines)
 
 
+def get_market_status(df: pd.DataFrame, ticker: str, interval: str) -> tuple[str, bool]:
+    """Return (status_badge, is_live) for any Stocks, Binary, or Global ticker."""
+    if df.empty:
+        return "🔴 MARKET CLOSED", False
+    if ticker.endswith("-USD"):
+        return "🟢 LIVE MARKET (24/7)", True
+
+    now_ist = dt.datetime.now()
+    last_ts = df.index[-1]
+    if hasattr(last_ts, "to_pydatetime"):
+        last_ts = last_ts.to_pydatetime()
+
+    is_indian = ticker.endswith((".NS", ".BO")) or ticker in ("^NSEI", "^NSEBANK", "^CNXFIN", "^BSESN")
+    if is_indian:
+        wd = now_ist.weekday()
+        hm = now_ist.hour * 60 + now_ist.minute
+        if wd < 5 and (9 * 60 + 15) <= hm <= (15 * 60 + 30):
+            return "🟢 LIVE MARKET (NSE/BSE Open)", True
+        return "🔴 MARKET CLOSED (Last NSE Session)", False
+
+    # Global / Forex / COMEX / US: check freshness of latest candle
+    age_mins = abs((now_ist - last_ts).total_seconds()) / 60.0
+    max_age = {"1m": 15, "5m": 25, "15m": 45, "1h": 120, "1d": 2880}.get(interval, 60)
+    if now_ist.weekday() >= 5:
+        return "🔴 MARKET CLOSED (Weekend)", False
+    if age_mins <= max_age:
+        return "🟢 LIVE MARKET", True
+    return "🔴 MARKET CLOSED (Last Session)", False
+
+
+def compute_multi_indicators(df: pd.DataFrame) -> dict:
+    """Compute RSI(14), MACD(12,26,9), Bollinger Bands(20,2), and Volume Ratio for Gemini multi-strategy AI."""
+    close = df["Close"]
+    delta = close.diff()
+    gain = delta.clip(lower=0).rolling(14, min_periods=1).mean()
+    loss = (-delta.clip(upper=0)).rolling(14, min_periods=1).mean()
+    rs = gain / loss.replace(0, np.nan)
+    rsi = float((100 - (100 / (1 + rs))).fillna(50).iloc[-1])
+
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    macd_line = ema12 - ema26
+    sig_line = macd_line.ewm(span=9, adjust=False).mean()
+    macd_val = float(macd_line.iloc[-1])
+    sig_val = float(sig_line.iloc[-1])
+    macd_bias = "Bullish Crossover" if macd_val > sig_val else "Bearish Crossover"
+
+    sma20 = close.rolling(20, min_periods=1).mean()
+    std20 = close.rolling(20, min_periods=1).std().fillna(0)
+    bb_up = float((sma20 + 2 * std20).iloc[-1])
+    bb_lo = float((sma20 - 2 * std20).iloc[-1])
+    last_c = float(close.iloc[-1])
+    bb_pos = "Near Upper Band (Overbought/Breakout)" if last_c >= bb_up * 0.998 else (
+        "Near Lower Band (Oversold/Support)" if last_c <= bb_lo * 1.002 else "Mid Bollinger Band"
+    )
+
+    vol_ratio = 1.0
+    if "Volume" in df.columns and df["Volume"].tail(20).mean() > 0:
+        vol_ratio = float(df["Volume"].iloc[-1] / df["Volume"].tail(20).mean())
+
+    return {
+        "rsi14": round(rsi, 1),
+        "macd": macd_bias,
+        "bb": bb_pos,
+        "vol_ratio": round(vol_ratio, 2),
+    }
+
+
 def analyze_upcoming_market_with_gemini(
     label: str,
     ticker: str,
@@ -502,31 +570,31 @@ def analyze_upcoming_market_with_gemini(
     )
     if is_binary:
         prompt = (
-            f"You are an independent 1-minute Binary Options SMC & Price Action analyst. {lang_instruction}\n"
-            f"Analyze the raw 1m candles yourself and give exact numbers in 4 crisp lines:\n"
+            f"You are an independent multi-strategy Binary Options analyst (using SMC, Price Action, RSI, MACD, Bollinger Bands, Candlestick Psychology, and Momentum). {lang_instruction}\n"
+            f"Analyze all strategies yourself and give exact numbers in 4 crisp lines:\n"
             f"1. Gemini Verdict: CALL (Buy) / PUT (Sell) / WAIT + Confidence (High/Medium/Low)\n"
             f"2. Exact 1m Entry Point(s): exact price level to enter CALL or PUT on the next 1m candle\n"
-            f"3. Reason: your own reading of the 1m candles + SMC + Price Action\n"
+            f"3. Multi-Strategy Reason: combine 1m candles + SMC + Price Action + RSI/MACD/Bollinger\n"
             f"4. Risk Warning: key level that invalidates the setup.\n\n"
             f"Asset: {label} ({ticker}) | 1m Live Price: {last_price}\n"
-            f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
+            f"Order Flow: {trend} | Zone: {zone} | Strategies: {pa_summary}\n"
             f"Last 10 1m Candles: {recent_candles_str}\n"
-            f"Dashboard Context: {roadmap_json}"
+            f"Levels Context: {roadmap_json}"
         )
     else:
         headlines = "\n".join(f"- {h}" for h in headlines_tuple[:5]) if headlines_tuple else "None"
         prompt = (
-            f"You are an independent Smart Money Concepts (SMC) & Price Action analyst. {lang_instruction}\n"
-            f"Analyze the raw candles, SMC structure, Price Action, and News yourself, then give exact numbers in 4 crisp lines:\n"
+            f"You are an independent multi-strategy market analyst (combining Price Action, Supply/Demand, Double Top/Bottom, SMC, RSI, MACD, Bollinger Bands, Volume, and News). {lang_instruction}\n"
+            f"Analyze ALL strategies yourself—do not limit to just one—and give exact numbers in 4 crisp lines:\n"
             f"1. Gemini Bias & Confidence: BUY / SELL / WAIT (High / Medium / Low)\n"
             f"2. Exact Entry Point(s), Stop-Loss & Target: give specific numeric Buy Entry / Short Entry, SL, and TP levels\n"
-            f"3. Reason: your own analysis of the candles, OB/FVG/Sweeps, EMA/Price Action, and News\n"
+            f"3. Multi-Strategy Reason: combine candles, Supply/Demand, Double Top/Bottom, OB/FVG, RSI/MACD/Bollinger, and News\n"
             f"4. Invalidation / Risk Warning.\n\n"
             f"Market: {label} ({ticker}) on {interval} | Live Price: {last_price}\n"
-            f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
+            f"Order Flow: {trend} | Zone: {zone} | Multi-Strategy Metrics: {pa_summary}\n"
             f"Momentum: {live_candle_desc}\n"
             f"Last 10 Candles: {recent_candles_str}\n"
-            f"SMC Levels: {roadmap_json}\n"
+            f"Key Levels: {roadmap_json}\n"
             f"Headlines:\n{headlines}"
         )
     return call_gemini_text(prompt, api_key)
@@ -806,6 +874,145 @@ def detect_binary_psychology(df: pd.DataFrame) -> dict:
         "fflc_signal": fflc_signal,
         "second_candle": second_candle,
         "shorts_signal": shorts_signal,
+    }
+
+
+def detect_price_action_playlist(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, min_points: float = 50.0) -> dict:
+    """
+    Price Action Step by Step Playlist (PLOjWnhhVKLwF0lspDWz08m4bv325vjpN_):
+    - Lesson 10: Dragonfly Doji, Gravestone Doji & Hanging Man
+    - Lesson 13: Supply & Demand Zones (Consolidation Range + Role Reversal)
+    - Lesson 17 & 18: Double Bottom & Double Top Neckline Breakouts (Target = smaller leg)
+    """
+    df = df.copy()
+    df["ATR"] = compute_atr(df)
+    pa = detect_price_action(df)
+    ind = compute_multi_indicators(df)
+    swing_highs, swing_lows = detect_swings(df, swing_lookback)
+
+    last_close = float(df["Close"].iloc[-1])
+    last_open = float(df["Open"].iloc[-1])
+    last_high = float(df["High"].iloc[-1])
+    last_low = float(df["Low"].iloc[-1])
+    atr_val = float(df["ATR"].iloc[-1])
+    rng = max(last_high - last_low, 1e-9)
+    body = abs(last_close - last_open)
+    uw = last_high - max(last_open, last_close)
+    lw = min(last_open, last_close) - last_low
+
+    # Lesson 10: Dragonfly Doji, Gravestone Doji & Hanging Man
+    candle_role = pa["pattern"]
+    if body <= rng * 0.12 and lw >= rng * 0.60 and uw <= rng * 0.15:
+        candle_role = "Dragonfly Doji (Bullish Demand)"
+    elif body <= rng * 0.12 and uw >= rng * 0.60 and lw <= rng * 0.15:
+        candle_role = "Gravestone Doji (Bearish Supply)"
+    elif last_close > pa["ema20"] and lw >= body * 2.0 and uw <= body * 0.4:
+        candle_role = "Hanging Man (Watch Resistance)"
+
+    # Lesson 13: Supply & Demand Zones from swing consolidation
+    demand_low = float(df["Low"].tail(80).min())
+    demand_high = round(demand_low + atr_val * 1.1, 4)
+    supply_high = float(df["High"].tail(80).max())
+    supply_low = round(supply_high - atr_val * 1.1, 4)
+    equilibrium = (supply_high + demand_low) / 2.0
+    zone = "Demand Zone Area (<50%)" if last_close < equilibrium else "Supply Zone Area (>50%)"
+
+    # Lesson 17 & 18: Double Bottom & Double Top Neckline Detection
+    chart_pattern = "No Double Top/Bottom"
+    direction = None
+    entry, sl, tp1, tp2 = None, None, None, None
+    reasons = []
+
+    if len(swing_lows) >= 2:
+        l1, l2 = swing_lows[-2], swing_lows[-1]
+        if abs(l1["price"] - l2["price"]) <= atr_val * 1.2 and l2["pos"] > l1["pos"]:
+            mid_slice = df.iloc[l1["pos"] : l2["pos"] + 1]
+            neckline = float(mid_slice["High"].max())
+            leg_height = max(neckline - max(l1["price"], l2["price"]), atr_val)
+            if last_close > neckline:
+                chart_pattern = "Double Bottom Breakout (Neckline Confirmed)"
+                direction = "BUY / LONG"
+                entry = last_close
+                sl = min(last_low, neckline - atr_val * 0.8)
+                tp1 = entry + max(leg_height * 0.6, min_points * 0.5)
+                tp2 = entry + max(leg_height, min_points)
+                reasons.extend(["Double Bottom Neckline Break", candle_role])
+
+    if direction is None and len(swing_highs) >= 2:
+        h1, h2 = swing_highs[-2], swing_highs[-1]
+        if abs(h1["price"] - h2["price"]) <= atr_val * 1.2 and h2["pos"] > h1["pos"]:
+            mid_slice = df.iloc[h1["pos"] : h2["pos"] + 1]
+            neckline = float(mid_slice["Low"].min())
+            leg_height = max(min(h1["price"], h2["price"]) - neckline, atr_val)
+            if last_close < neckline:
+                chart_pattern = "Double Top Breakdown (Neckline Confirmed)"
+                direction = "SELL / SHORT"
+                entry = last_close
+                sl = max(last_high, neckline + atr_val * 0.8)
+                tp1 = entry - max(leg_height * 0.6, min_points * 0.5)
+                tp2 = entry - max(leg_height, min_points)
+                reasons.extend(["Double Top Neckline Break", candle_role])
+
+    # Fallback to Supply/Demand + Engulfing/Pin Bar Entry if no active Double Top/Bottom breakout
+    if direction is None:
+        if "Bullish" in pa["ema_trend"] or "BUY" in pa["signal"] or "Dragonfly" in candle_role:
+            direction = "BUY / LONG"
+            entry = round(demand_high, 4) if last_close > demand_high * 1.005 else round(last_close, 4)
+            sl = round(min(demand_low, entry - atr_val * 1.2), 4)
+            risk = max(entry - sl, atr_val * 0.5)
+            tp1 = round(entry + rr_min * risk, 4)
+            tp2 = round(max(supply_low, entry + max(min_points, (rr_min + 1.0) * risk)), 4)
+            reasons.extend(["Demand Zone Bounce", pa["ema_trend"], candle_role])
+        else:
+            direction = "SELL / SHORT"
+            entry = round(supply_low, 4) if last_close < supply_low * 0.995 else round(last_close, 4)
+            sl = round(max(supply_high, entry + atr_val * 1.2), 4)
+            risk = max(sl - entry, atr_val * 0.5)
+            tp1 = round(entry - rr_min * risk, 4)
+            tp2 = round(min(demand_high, entry - max(min_points, (rr_min + 1.0) * risk)), 4)
+            reasons.extend(["Supply Zone Rejection", pa["ema_trend"], candle_role])
+
+    pts_move = abs(tp2 - entry)
+    meets_min = pts_move >= min_points
+    risk_final = max(abs(entry - sl), atr_val * 0.5)
+    setup = {
+        "direction": direction,
+        "status": f"✅ {pts_move:,.2f} pts Target (50+ Ready)" if meets_min else f"⏳ {pts_move:,.2f} pts (< {min_points:.0f} pts min)",
+        "pts_move": round(pts_move, 2),
+        "basis": chart_pattern if "Double" in chart_pattern else reasons[0],
+        "entry": round(entry, 4),
+        "sl": round(sl, 4),
+        "tp1": round(tp1, 4),
+        "tp2": round(tp2, 4),
+        "rr": round(pts_move / risk_final, 2),
+        "score": min(5, len(reasons) + (1 if meets_min else 0)),
+        "reasons": reasons,
+    }
+
+    roadmap = {
+        "bsl_target": round(supply_high, 4),
+        "ssl_target": round(demand_low, 4),
+        "buy_zone": f"{demand_low:,.4f} – {demand_high:,.4f}",
+        "sell_zone": f"{supply_low:,.4f} – {supply_high:,.4f}",
+    }
+
+    return {
+        "df": df,
+        "trend": pa["ema_trend"],
+        "zone": zone,
+        "equilibrium": equilibrium,
+        "price_action": pa,
+        "indicators": ind,
+        "candle_role": candle_role,
+        "chart_pattern": chart_pattern,
+        "live_candle_desc": f"Close: {last_close:.4f} | RSI(14): {ind['rsi14']} | MACD: {ind['macd']} | {ind['bb']}",
+        "roadmap": roadmap,
+        "fvgs": [],
+        "order_blocks": [],
+        "structure_events": [],
+        "sweeps": [],
+        "inducements": [],
+        "setup": setup,
     }
 
 
@@ -1714,19 +1921,21 @@ if app_mode == "📈 Stocks & SMC Terminal":
         prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else last_price
         delta = last_price - prev_price
 
+        mkt_status, is_live = get_market_status(df, ticker, interval)
+        ind = compute_multi_indicators(df)
         if is_mobile:
             m1, m2 = st.columns(2)
             m1.metric(f"{label}", f"{last_price:,.2f}", f"{delta:+,.2f}")
-            m2.metric("Order Flow", smc["trend"])
+            m2.metric("Market Status", mkt_status)
             m3, m4 = st.columns(2)
-            m3.metric("Zone", smc["zone"])
-            m4.metric("Live Sync", dt.datetime.now().strftime("%H:%M:%S"))
+            m3.metric("Order Flow", smc["trend"])
+            m4.metric("RSI / Zone", f"{ind['rsi14']} | {smc['zone'].split()[0]}")
         else:
             m1, m2, m3, m4 = st.columns(4)
             m1.metric(f"{label} ({ticker})", f"{last_price:,.2f}", f"{delta:+,.2f}")
-            m2.metric("Order Flow", smc["trend"])
-            m3.metric("Dealing Zone", smc["zone"])
-            m4.metric("Live Sync", dt.datetime.now().strftime("%H:%M:%S"))
+            m2.metric("Market Status", mkt_status)
+            m3.metric("Order Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
+            m4.metric("RSI(14) & MACD", f"{ind['rsi14']} | {ind['macd'].split()[0]}")
 
         setup = smc["setup"]
         roadmap = smc["roadmap"]
@@ -1792,7 +2001,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
                     with st.spinner("Gemini AI is analyzing SMC + Price Action..."):
                         headlines_t = tuple(n["title"] for n in news_items)
                         roadmap_str = json.dumps({"setup": setup, "roadmap": roadmap})
-                        pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']}"
+                        pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']} | RSI: {ind['rsi14']} | MACD: {ind['macd']} | {ind['bb']} | Vol: {ind['vol_ratio']}x | Market: {mkt_status}"
                         st.session_state.ai_trade_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, interval, round(last_price, 2), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], roadmap_str, headlines_t, gemini_key, news_lang,
@@ -1922,19 +2131,21 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
         delta = last_price - prev_price
         sec_left = 60 - dt.datetime.now().second
 
+        mkt_status, is_live = get_market_status(df, ticker, "1m")
+        ind = compute_multi_indicators(df)
         if is_mobile:
             k1, k2 = st.columns(2)
             k1.metric(f"{label} (1m)", f"{last_price:,.5f}", f"{delta:+,.5f}")
-            k2.metric("Next 1m Candle In", f"{sec_left}s")
+            k2.metric("Market Status", mkt_status)
             k3, k4 = st.columns(2)
-            k3.metric("1m Order Flow", smc["trend"])
-            k4.metric("Zone", smc["zone"])
+            k3.metric("Next 1m Candle", f"{sec_left}s")
+            k4.metric("1m Flow & RSI", f"{smc['trend']} ({ind['rsi14']})")
         else:
             k1, k2, k3, k4 = st.columns(4)
             k1.metric(f"{label} ({ticker} • 1m)", f"{last_price:,.5f}", f"{delta:+,.5f}")
-            k2.metric("Next 1m Candle In", f"{sec_left} sec")
-            k3.metric("1m Order Flow", smc["trend"])
-            k4.metric("Dealing Zone", smc["zone"])
+            k2.metric("Market Status", mkt_status)
+            k3.metric("Next 1m Candle In", f"{sec_left} sec")
+            k4.metric("1m Flow & RSI(14)", f"{smc['trend']} | RSI {ind['rsi14']}")
 
         # Binary CALL / PUT / WAIT Signal Banner
         wa_bin_url = build_binary_whatsapp_url(label, ticker, last_price, bin_sig, pa)
@@ -1968,7 +2179,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
                     with st.spinner("Gemini AI is analyzing 1m Binary setup..."):
-                        pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']}"
+                        pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']} | RSI: {ind['rsi14']} | MACD: {ind['macd']} | {ind['bb']} | Market: {mkt_status}"
                         st.session_state.ai_binary_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, "1m", round(last_price, 5), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], json.dumps(bin_sig), (), gemini_key, news_lang,
@@ -1997,10 +2208,10 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
 
 
 # ===========================================================================
-# MODE 3: GLOBAL & DERIVATIVES PRO (SMC + PRICE ACTION + 50+ PTS + NEWS + AI)
+# MODE 3: GLOBAL & DERIVATIVES PRO (PRICE ACTION STEP BY STEP PLAYLIST + NEWS + MULTI-STRATEGY AI)
 # ===========================================================================
 else:
-    st.subheader("🌐 Global & Derivatives Pro — Smart Money Concepts + Price Action")
+    st.subheader("🌐 Global & Derivatives Pro — Price Action Step by Step Strategy")
 
     g_c1, g_c2, g_c3, g_c4 = st.columns([2.2, 2.0, 1.0, 1.0])
     cat_names = list(GLOBAL_DERIVATIVES_CATALOG.keys())
@@ -2039,8 +2250,10 @@ else:
             st.warning(f"No live data returned for `{ticker}` on `{g_interval}` right now.")
             return
 
-        smc = detect_smc(df, swing_lookback=swing_lookback, rr_min=rr_min, atr_mult=atr_mult)
+        smc = detect_price_action_playlist(df, swing_lookback=swing_lookback, rr_min=rr_min, min_points=min_pts_target)
         pa = smc["price_action"]
+        ind = smc["indicators"]
+        mkt_status, is_live = get_market_status(df, ticker, g_interval)
         news_items = fetch_news(ticker, feed_choice)
         last_price = float(df["Close"].iloc[-1])
         prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else last_price
@@ -2054,15 +2267,15 @@ else:
         if is_mobile:
             k1, k2 = st.columns(2)
             k1.metric(f"{label}", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
-            k2.metric("Order Flow", smc["trend"])
+            k2.metric("Market Status", mkt_status)
             k3, k4 = st.columns(2)
             k3.metric("Zone", smc["zone"])
             k4.metric("Exposure", f"{buying_power:,.0f}")
         else:
             k1, k2, k3, k4 = st.columns(4)
             k1.metric(f"{label} ({ticker})", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
-            k2.metric("Order Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
-            k3.metric("Price Action", f"{pa['signal']} ({pa['pattern']})")
+            k2.metric("Market Status", mkt_status)
+            k3.metric("Price Action & Zone", f"{smc['zone'].split()[0]} | RSI {ind['rsi14']}")
             k4.metric(f"Leveraged Exposure ({leverage}x)", f"{buying_power:,.0f}")
 
         setup = smc["setup"]
@@ -2070,11 +2283,12 @@ else:
         wa_url = build_whatsapp_share_url(label, ticker, g_interval, last_price, smc)
 
         if setup:
-            pts_move = abs(setup["tp2"] - setup["entry"])
+            pts_move = setup["pts_move"]
             pts_badge = f"✅ {pts_move:,.2f} pts (50+ Ready)" if pts_move >= min_pts_target else f"⏳ {pts_move:,.2f} pts (< {min_pts_target:.0f} pts min)"
+            live_note = mkt_status if is_live else f"{mkt_status} — Next Open Planning Only"
             st.markdown(
-                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{setup['status']}</b> &nbsp;|&nbsp; <b>{pts_badge}</b><br>"
-                f"📌 <b>SMC + PA Confluence ({setup['score']}/5):</b> {', '.join(setup['reasons'])}</div>",
+                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{pts_badge}</b> &nbsp;|&nbsp; <b>{live_note}</b><br>"
+                f"📌 <b>Playlist Strategy:</b> {smc['chart_pattern']} &nbsp;|&nbsp; {', '.join(setup['reasons'])}</div>",
                 unsafe_allow_html=True,
             )
             s1, s2, s3, s4, s5 = st.columns(5)
@@ -2083,32 +2297,32 @@ else:
             s3.metric("Target 1", f"{setup['tp1']:,.4f}")
             s4.metric("Target 2", f"{setup['tp2']:,.4f}")
             s5.metric("Move (Points)", f"{pts_move:,.2f} pts")
-        else:
-            st.info("⏳ Neutral Order Flow right now. Check the Upcoming Buy & Short Entry Roadmap below.")
 
         st.markdown(
-            f"<div class='pa-card'><b>📊 Price Action Strategy:</b> <b>{pa['signal']}</b> "
-            f"&nbsp;|&nbsp; Pattern: <b>{pa['pattern']}</b> &nbsp;|&nbsp; <b>{pa['ema_trend']}</b> "
-            f"(EMA20: <code>{pa['ema20']:,.4f}</code> | EMA50: <code>{pa['ema50']:,.4f}</code>)</div>",
+            f"<div class='pa-card'><b>📊 Price Action Step-by-Step Signals:</b> <b>{pa['signal']}</b> "
+            f"&nbsp;|&nbsp; Candle: <b>{smc['candle_role']}</b> &nbsp;|&nbsp; Chart Pattern: <b>{smc['chart_pattern']}</b><br>"
+            f"📈 <b>Multi-Indicators:</b> RSI(14) <code>{ind['rsi14']}</code> &nbsp;|&nbsp; MACD: <b>{ind['macd']}</b> &nbsp;|&nbsp; {ind['bb']}</div>",
             unsafe_allow_html=True,
         )
 
         st.markdown(
-            f"<div class='roadmap-card'><b>🔮 Upcoming Buy &amp; Short Entry Roadmap:</b><br>"
-            f"🟢 <b>Buy Entry Zone:</b> {roadmap['buy_zone']} &nbsp;<i>({roadmap['dist_buy_pct']}% below)</i><br>"
-            f"🔴 <b>Short Entry Zone:</b> {roadmap['sell_zone']} &nbsp;<i>({roadmap['dist_sell_pct']}% above)</i><br>"
-            f"🧲 <b>Liquidity Magnets:</b> Upper BSL <code>{roadmap['bsl_target']:,.4f}</code> &nbsp;|&nbsp; Lower SSL <code>{roadmap['ssl_target']:,.4f}</code></div>",
+            f"<div class='roadmap-card'><b>🔮 Supply &amp; Demand Zones (Lesson 13):</b><br>"
+            f"🟢 <b>Demand Zone (Buy Area):</b> <code>{roadmap['buy_zone']}</code> &nbsp;|&nbsp; "
+            f"🔴 <b>Supply Zone (Short Area):</b> <code>{roadmap['sell_zone']}</code></div>",
             unsafe_allow_html=True,
         )
 
         c_ai, c_wa = st.columns([2, 1.2])
         with c_ai:
-            if st.button("🤖 Analyze & Get Gemini Entry Points", key="g_ai_btn", use_container_width=True, type="primary"):
+            if st.button("🤖 Analyze ALL Strategies with Gemini AI", key="g_ai_btn", use_container_width=True, type="primary"):
                 if not gemini_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
-                    with st.spinner("Gemini AI is analyzing candles, SMC, Price Action & News..."):
-                        pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']}"
+                    with st.spinner("Gemini AI is analyzing Price Action, SMC, RSI, MACD, Bollinger & News..."):
+                        pa_summary = (
+                            f"Playlist: {smc['chart_pattern']} | Candle: {smc['candle_role']} | {pa['ema_trend']} | "
+                            f"RSI(14): {ind['rsi14']} | MACD: {ind['macd']} | {ind['bb']} | Vol: {ind['vol_ratio']}x | Status: {mkt_status}"
+                        )
                         st.session_state.ai_global_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, g_interval, round(last_price, 4), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], json.dumps({"setup": setup, "roadmap": roadmap}),
@@ -2120,11 +2334,11 @@ else:
 
         if st.session_state.ai_global_verdict:
             st.markdown(
-                f"<div class='ai-verdict-card'><b>🤖 Gemini AI Independent Analysis &amp; Entry Points</b><br>{st.session_state.ai_global_verdict}</div>",
+                f"<div class='ai-verdict-card'><b>🤖 Gemini AI Multi-Strategy Analysis &amp; Entry Points</b><br>{st.session_state.ai_global_verdict}</div>",
                 unsafe_allow_html=True,
             )
 
-        render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False)
+        render_tradingview_chart(smc, is_mobile, show_ob=False, show_fvg=False, show_sweeps=False, show_structure=False, show_ema=show_ema, binary_mode=False)
 
         with st.expander("📰 Global & Derivatives Market News", expanded=True):
             bull_c = sum(1 for n in news_items if n["sentiment"] == "Bullish")
@@ -2134,7 +2348,7 @@ else:
                 badge = "🟢" if item["sentiment"] == "Bullish" else ("🔴" if item["sentiment"] == "Bearish" else "⚪")
                 st.markdown(f"{badge} **[{item['title']}]({item['link']})** — *{item['published']}*")
 
-        st.caption("Uses live Yahoo Finance spot/COMEX/index proxies with SMC + Price Action. High intraday leverage (50x–500x) amplifies risk.")
+        st.caption("Uses live Yahoo Finance spot/COMEX/index proxies and Price Action Step-by-Step rules. High intraday leverage (50x–500x) amplifies risk.")
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
