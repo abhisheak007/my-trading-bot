@@ -466,6 +466,17 @@ def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, ap
     return call_gemini_text(prompt, api_key)
 
 
+def format_recent_candles(df: pd.DataFrame, n: int = 10) -> str:
+    sub = df.tail(n)
+    lines = []
+    for ts, r in sub.iterrows():
+        lines.append(
+            f"{ts.strftime('%H:%M')} O:{float(r['Open']):.4f} H:{float(r['High']):.4f} "
+            f"L:{float(r['Low']):.4f} C:{float(r['Close']):.4f}"
+        )
+    return " | ".join(lines)
+
+
 def analyze_upcoming_market_with_gemini(
     label: str,
     ticker: str,
@@ -480,6 +491,7 @@ def analyze_upcoming_market_with_gemini(
     api_key: str,
     lang_mode: str,
     is_binary: bool = False,
+    recent_candles_str: str = "",
 ) -> str:
     if not api_key:
         return ""
@@ -490,31 +502,32 @@ def analyze_upcoming_market_with_gemini(
     )
     if is_binary:
         prompt = (
-            f"You are a 1-minute Binary Options SMC & Price Action coach. {lang_instruction}\n"
-            f"Give a sharp 3-line verdict for the NEXT 1-minute candle expiry (CALL / PUT / WAIT):\n"
-            f"1. Next 1m Candle Direction & Confidence (High / Medium / Skip)\n"
-            f"2. Exact SMC + Price Action reason (Order Block, FVG, Sweep, Pin Bar/Engulfing)\n"
-            f"3. One 1-minute expiry risk warning.\n\n"
-            f"Binary Asset: {label} ({ticker}) | 1m Price: {last_price}\n"
-            f"Order Flow: {trend} | Zone: {zone}\n"
-            f"Price Action: {pa_summary}\n"
-            f"Live 1m Candle: {live_candle_desc}\n"
-            f"SMC Setup: {roadmap_json}"
+            f"You are an independent 1-minute Binary Options SMC & Price Action analyst. {lang_instruction}\n"
+            f"Analyze the raw 1m candles yourself and give exact numbers in 4 crisp lines:\n"
+            f"1. Gemini Verdict: CALL (Buy) / PUT (Sell) / WAIT + Confidence (High/Medium/Low)\n"
+            f"2. Exact 1m Entry Point(s): exact price level to enter CALL or PUT on the next 1m candle\n"
+            f"3. Reason: your own reading of the 1m candles + SMC + Price Action\n"
+            f"4. Risk Warning: key level that invalidates the setup.\n\n"
+            f"Asset: {label} ({ticker}) | 1m Live Price: {last_price}\n"
+            f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
+            f"Last 10 1m Candles: {recent_candles_str}\n"
+            f"Dashboard Context: {roadmap_json}"
         )
     else:
-        headlines = "\n".join(f"- {h}" for h in headlines_tuple[:5])
+        headlines = "\n".join(f"- {h}" for h in headlines_tuple[:5]) if headlines_tuple else "None"
         prompt = (
-            f"You are an expert Smart Money Concepts (SMC) & Price Action coach guiding a trader on the UPCOMING market move. {lang_instruction}\n"
-            f"Tell the trader what is forming right now and where to wait for the next trade in 3 short lines:\n"
-            f"1. Present Forming Move & Confidence (High / Medium / Wait)\n"
-            f"2. Exact Upcoming Entry Zone to wait for (Buy Zone or Sell Zone) combining SMC + Price Action\n"
-            f"3. Liquidity Trap / Invalidation warning.\n\n"
-            f"Market: {label} ({ticker}) on {interval} | Current Live Price: {last_price}\n"
-            f"Order Flow: {trend} | Dealing Zone: {zone}\n"
-            f"Price Action Strategy: {pa_summary}\n"
-            f"Forming Candle Momentum: {live_candle_desc}\n"
-            f"Upcoming Roadmap Levels: {roadmap_json}\n"
-            f"Top News:\n{headlines}"
+            f"You are an independent Smart Money Concepts (SMC) & Price Action analyst. {lang_instruction}\n"
+            f"Analyze the raw candles, SMC structure, Price Action, and News yourself, then give exact numbers in 4 crisp lines:\n"
+            f"1. Gemini Bias & Confidence: BUY / SELL / WAIT (High / Medium / Low)\n"
+            f"2. Exact Entry Point(s), Stop-Loss & Target: give specific numeric Buy Entry / Short Entry, SL, and TP levels\n"
+            f"3. Reason: your own analysis of the candles, OB/FVG/Sweeps, EMA/Price Action, and News\n"
+            f"4. Invalidation / Risk Warning.\n\n"
+            f"Market: {label} ({ticker}) on {interval} | Live Price: {last_price}\n"
+            f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
+            f"Momentum: {live_candle_desc}\n"
+            f"Last 10 Candles: {recent_candles_str}\n"
+            f"SMC Levels: {roadmap_json}\n"
+            f"Headlines:\n{headlines}"
         )
     return call_gemini_text(prompt, api_key)
 
@@ -1158,240 +1171,6 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
     }
 
 
-def detect_telugu_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, min_points: float = 50.0) -> dict:
-    """
-    Pure Telugu Stock Channel SMC Playlist Strategy (PLOjWnhhVKLwFBq_ywZHGhB1JkYXmUdk34):
-    1. Valid BOS requires >= 50% Fibonacci retracement (Deep Pullback); Shallow (<50%) = Invalid BOS.
-    2. Full candle close required (wick-only breakouts = Liquidity Sweep, not BOS/CHoCH).
-    3. Valid Order Block requires ALL 4: Liquidity Sweep + FVG Imbalance + Unmitigated (1st tap) + Valid BOS Trend.
-    4. Sideways market = Avoid / Wait.
-    5. Minimum Target Move >= min_points (default 50+ points) filter for Buy & Short positions.
-    """
-    df = df.copy()
-    df["ATR"] = compute_atr(df)
-    pa = detect_price_action(df)
-    swing_highs, swing_lows = detect_swings(df, swing_lookback)
-
-    # Fair Value Gaps (FVG)
-    fvgs = []
-    for i in range(2, len(df)):
-        h2, l2 = float(df["High"].iloc[i - 2]), float(df["Low"].iloc[i - 2])
-        hc, lc = float(df["High"].iloc[i]), float(df["Low"].iloc[i])
-        if h2 < lc:
-            mit = bool((df["Low"].iloc[i + 1 :] <= h2).any()) if i + 1 < len(df) else False
-            fvgs.append({"type": "Bullish FVG", "start": df.index[i - 1], "end": df.index[-1], "bottom": h2, "top": lc, "ce": (h2 + lc) / 2.0, "mitigated": mit, "pos": i})
-        elif l2 > hc:
-            mit = bool((df["High"].iloc[i + 1 :] >= l2).any()) if i + 1 < len(df) else False
-            fvgs.append({"type": "Bearish FVG", "start": df.index[i - 1], "end": df.index[-1], "bottom": hc, "top": l2, "ce": (hc + l2) / 2.0, "mitigated": mit, "pos": i})
-
-    # Valid BOS (50% Retracement Check) & CHoCH (Strong High / Strong Low)
-    structure_events = []
-    trend = "Sideways (Avoid)"
-    strong_high = None
-    strong_low = None
-    last_sh = swing_highs[0] if swing_highs else None
-    last_sl = swing_lows[0] if swing_lows else None
-    sh_i, sl_i = 0, 0
-
-    for i in range(swing_lookback, len(df)):
-        while sh_i < len(swing_highs) and swing_highs[sh_i]["pos"] < i:
-            last_sh = swing_highs[sh_i]
-            sh_i += 1
-        while sl_i < len(swing_lows) and swing_lows[sl_i]["pos"] < i:
-            last_sl = swing_lows[sl_i]
-            sl_i += 1
-
-        c = float(df["Close"].iloc[i])
-        if last_sh and c > last_sh["price"] and i > last_sh["pos"]:
-            # Check 50% deep pullback before breakout
-            leg_low = float(df["Low"].iloc[max(0, last_sh["pos"]) : i].min())
-            prior_low = last_sl["price"] if last_sl else leg_low
-            retrace_ok = leg_low <= (last_sh["price"] - 0.45 * max(last_sh["price"] - prior_low, 1e-9))
-            lbl = "CHoCH" if "Bearish" in trend else ("BOS" if retrace_ok else "Shallow Break")
-            if lbl in ("BOS", "CHoCH"):
-                trend = "Bullish Uptrend"
-                strong_low = leg_low
-                structure_events.append({"pos": i, "origin_time": last_sh["time"], "time": df.index[i], "price": last_sh["price"], "direction": "Bullish", "label": lbl})
-            last_sh = None
-        elif last_sl and c < last_sl["price"] and i > last_sl["pos"]:
-            leg_high = float(df["High"].iloc[max(0, last_sl["pos"]) : i].max())
-            prior_high = last_sh["price"] if last_sh else leg_high
-            retrace_ok = leg_high >= (last_sl["price"] + 0.45 * max(prior_high - last_sl["price"], 1e-9))
-            lbl = "CHoCH" if "Bullish" in trend else ("BOS" if retrace_ok else "Shallow Break")
-            if lbl in ("BOS", "CHoCH"):
-                trend = "Bearish Downtrend"
-                strong_high = leg_high
-                structure_events.append({"pos": i, "origin_time": last_sl["time"], "time": df.index[i], "price": last_sl["price"], "direction": "Bearish", "label": lbl})
-            last_sl = None
-
-    # Liquidity Sweeps (Wick beyond swing, close back inside)
-    sweeps = []
-    for sh in swing_highs[-8:]:
-        after = df.iloc[sh["pos"] + 1 : min(len(df), sh["pos"] + 35)]
-        bars = after[(after["High"] > sh["price"]) & (after["Close"] < sh["price"])]
-        if not bars.empty:
-            sweeps.append({"type": "Bearish Sweep", "time": bars.index[0], "pos": df.index.get_loc(bars.index[0]), "price": float(bars["High"].iloc[0])})
-    for sl in swing_lows[-8:]:
-        after = df.iloc[sl["pos"] + 1 : min(len(df), sl["pos"] + 35)]
-        bars = after[(after["Low"] < sl["price"]) & (after["Close"] > sl["price"])]
-        if not bars.empty:
-            sweeps.append({"type": "Bullish Sweep", "time": bars.index[0], "pos": df.index.get_loc(bars.index[0]), "price": float(bars["Low"].iloc[0])})
-
-    # 4-Rule Valid Order Blocks (Sweep + FVG + Unmitigated + BOS)
-    order_blocks = []
-    for ev in structure_events:
-        pos = ev["pos"]
-        win = df.iloc[max(0, pos - 14) : pos]
-        has_fvg = any(abs(f["pos"] - pos) <= 10 for f in fvgs)
-        if ev["direction"] == "Bullish":
-            cands = win[win["Close"] < win["Open"]]
-            if not cands.empty:
-                row = cands.iloc[-1]
-                ob_pos = df.index.get_loc(cands.index[-1])
-                has_sweep = any(abs(s["pos"] - ob_pos) <= 6 and "Bullish" in s["type"] for s in sweeps)
-                mitigated = bool((df["Low"].iloc[pos + 1 :] < float(row["Low"])).any()) if pos + 1 < len(df) else False
-                order_blocks.append({
-                    "type": "Bullish OB",
-                    "start": cands.index[-1],
-                    "end": df.index[-1],
-                    "bottom": float(row["Low"]),
-                    "top": float(row["High"]),
-                    "mid": (float(row["High"]) + float(row["Low"])) / 2.0,
-                    "mitigated": mitigated,
-                    "valid_4rules": bool(has_fvg and not mitigated),
-                    "has_sweep": has_sweep,
-                })
-        else:
-            cands = win[win["Close"] > win["Open"]]
-            if not cands.empty:
-                row = cands.iloc[-1]
-                ob_pos = df.index.get_loc(cands.index[-1])
-                has_sweep = any(abs(s["pos"] - ob_pos) <= 6 and "Bearish" in s["type"] for s in sweeps)
-                mitigated = bool((df["High"].iloc[pos + 1 :] > float(row["High"])).any()) if pos + 1 < len(df) else False
-                order_blocks.append({
-                    "type": "Bearish OB",
-                    "start": cands.index[-1],
-                    "end": df.index[-1],
-                    "bottom": float(row["Low"]),
-                    "top": float(row["High"]),
-                    "mid": (float(row["High"]) + float(row["Low"])) / 2.0,
-                    "mitigated": mitigated,
-                    "valid_4rules": bool(has_fvg and not mitigated),
-                    "has_sweep": has_sweep,
-                })
-
-    recent_high = float(df["High"].tail(80).max())
-    recent_low = float(df["Low"].tail(80).min())
-    equilibrium = (recent_high + recent_low) / 2.0
-    last_close = float(df["Close"].iloc[-1])
-    atr_val = float(df["ATR"].iloc[-1])
-    zone = "Discount (<50%)" if last_close < equilibrium else "Premium (>50%)"
-
-    valid_bull_obs = [o for o in order_blocks if o["type"] == "Bullish OB" and not o["mitigated"]]
-    valid_bear_obs = [o for o in order_blocks if o["type"] == "Bearish OB" and not o["mitigated"]]
-    bull_fvgs = [f for f in fvgs if f["type"] == "Bullish FVG" and not f["mitigated"]]
-    bear_fvgs = [f for f in fvgs if f["type"] == "Bearish FVG" and not f["mitigated"]]
-
-    # Build 3-Tier OB Entries + 50+ Points Move Filter
-    setup = None
-    reasons = []
-    if "Bullish" in trend and (valid_bull_obs or bull_fvgs):
-        if valid_bull_obs:
-            ref = valid_bull_obs[-1]
-            entry_top, entry_50, entry_bot = ref["top"], ref["mid"], ref["bottom"]
-            sl = ref["bottom"] - atr_val * 0.2
-            basis = "Valid Bullish OB (FVG + Unmitigated)" if ref["valid_4rules"] else "Bullish OB"
-            if ref["has_sweep"]:
-                reasons.append("Liquidity Sweep Confirmed")
-        else:
-            ref = bull_fvgs[-1]
-            entry_top, entry_50, entry_bot = ref["top"], ref["ce"], ref["bottom"]
-            sl = ref["bottom"] - atr_val * 0.2
-            basis = "Bullish FVG (50% CE)"
-        reasons.extend(["Valid 50% BOS Uptrend", basis])
-        risk = max(entry_50 - sl, atr_val * 0.5)
-        tp1 = entry_50 + rr_min * risk
-        tp2 = max(recent_high, entry_50 + max(min_points, (rr_min + 1.0) * risk))
-        pts_move = abs(tp2 - entry_50)
-        meets_50 = pts_move >= min_points
-        setup = {
-            "direction": "BUY / LONG",
-            "status": f"✅ {pts_move:,.2f} pts Target (50+ Ready)" if meets_50 else f"⏳ {pts_move:,.2f} pts (< {min_points:.0f} pts min)",
-            "meets_min_pts": meets_50,
-            "pts_move": round(pts_move, 2),
-            "basis": basis,
-            "entry_top": round(entry_top, 4),
-            "entry": round(entry_50, 4),
-            "entry_bot": round(entry_bot, 4),
-            "sl": round(sl, 4),
-            "tp1": round(tp1, 4),
-            "tp2": round(tp2, 4),
-            "rr": round(pts_move / risk, 2),
-            "score": min(5, len(reasons) + (1 if meets_50 else 0)),
-            "reasons": reasons,
-        }
-    elif "Bearish" in trend and (valid_bear_obs or bear_fvgs):
-        if valid_bear_obs:
-            ref = valid_bear_obs[-1]
-            entry_top, entry_50, entry_bot = ref["bottom"], ref["mid"], ref["top"]
-            sl = ref["top"] + atr_val * 0.2
-            basis = "Valid Bearish OB (FVG + Unmitigated)" if ref["valid_4rules"] else "Bearish OB"
-            if ref["has_sweep"]:
-                reasons.append("Liquidity Sweep Confirmed")
-        else:
-            ref = bear_fvgs[-1]
-            entry_top, entry_50, entry_bot = ref["bottom"], ref["ce"], ref["top"]
-            sl = ref["top"] + atr_val * 0.2
-            basis = "Bearish FVG (50% CE)"
-        reasons.extend(["Valid 50% BOS Downtrend", basis])
-        risk = max(sl - entry_50, atr_val * 0.5)
-        tp1 = entry_50 - rr_min * risk
-        tp2 = min(recent_low, entry_50 - max(min_points, (rr_min + 1.0) * risk))
-        pts_move = abs(entry_50 - tp2)
-        meets_50 = pts_move >= min_points
-        setup = {
-            "direction": "SELL / SHORT",
-            "status": f"✅ {pts_move:,.2f} pts Target (50+ Ready)" if meets_50 else f"⏳ {pts_move:,.2f} pts (< {min_points:.0f} pts min)",
-            "meets_min_pts": meets_50,
-            "pts_move": round(pts_move, 2),
-            "basis": basis,
-            "entry_top": round(entry_top, 4),
-            "entry": round(entry_50, 4),
-            "entry_bot": round(entry_bot, 4),
-            "sl": round(sl, 4),
-            "tp1": round(tp1, 4),
-            "tp2": round(tp2, 4),
-            "rr": round(pts_move / risk, 2),
-            "score": min(5, len(reasons) + (1 if meets_50 else 0)),
-            "reasons": reasons,
-        }
-
-    roadmap = {
-        "bsl_target": round(recent_high, 4),
-        "ssl_target": round(recent_low, 4),
-        "strong_high": round(strong_high, 4) if strong_high else round(recent_high, 4),
-        "strong_low": round(strong_low, 4) if strong_low else round(recent_low, 4),
-        "buy_zone": f"{(valid_bull_obs[-1]['mid'] if valid_bull_obs else recent_low):,.4f}",
-        "sell_zone": f"{(valid_bear_obs[-1]['mid'] if valid_bear_obs else recent_high):,.4f}",
-    }
-
-    return {
-        "df": df,
-        "trend": trend,
-        "zone": zone,
-        "equilibrium": equilibrium,
-        "price_action": pa,
-        "live_candle_desc": f"Live Close: {last_close:.4f} | ATR: {atr_val:.4f}",
-        "roadmap": roadmap,
-        "fvgs": fvgs,
-        "order_blocks": order_blocks,
-        "structure_events": structure_events,
-        "sweeps": sweeps,
-        "inducements": [],
-        "setup": setup,
-    }
-
-
 # ---------------------------------------------------------------------------
 # TradingView Chart with Auto-Shaded OB/FVG Rectangles & 2-Click Rectangle Tool
 # ---------------------------------------------------------------------------
@@ -2017,7 +1796,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
                         st.session_state.ai_trade_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, interval, round(last_price, 2), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], roadmap_str, headlines_t, gemini_key, news_lang,
-                            is_binary=False,
+                            is_binary=False, recent_candles_str=format_recent_candles(df, 10),
                         )
         with ai_col2:
             if st.session_state.ai_trade_verdict and st.button("Clear AI Analysis"):
@@ -2193,7 +1972,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
                         st.session_state.ai_binary_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, "1m", round(last_price, 5), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], json.dumps(bin_sig), (), gemini_key, news_lang,
-                            is_binary=True,
+                            is_binary=True, recent_candles_str=format_recent_candles(df, 10),
                         )
         with ai_b2:
             if st.session_state.ai_binary_verdict and st.button("Clear 1m AI Analysis"):
@@ -2218,10 +1997,10 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
 
 
 # ===========================================================================
-# MODE 3: GLOBAL & DERIVATIVES PRO (TELUGU STOCK CHANNEL SMC PLAYLIST ONLY)
+# MODE 3: GLOBAL & DERIVATIVES PRO (SMC + PRICE ACTION + 50+ PTS + NEWS + AI)
 # ===========================================================================
 else:
-    st.subheader("🌐 Global & Derivatives Pro — Telugu Stock Channel SMC Strategy")
+    st.subheader("🌐 Global & Derivatives Pro — Smart Money Concepts + Price Action")
 
     g_c1, g_c2, g_c3, g_c4 = st.columns([2.2, 2.0, 1.0, 1.0])
     cat_names = list(GLOBAL_DERIVATIVES_CATALOG.keys())
@@ -2260,7 +2039,8 @@ else:
             st.warning(f"No live data returned for `{ticker}` on `{g_interval}` right now.")
             return
 
-        smc = detect_telugu_smc(df, swing_lookback=swing_lookback, rr_min=rr_min, min_points=min_pts_target)
+        smc = detect_smc(df, swing_lookback=swing_lookback, rr_min=rr_min, atr_mult=atr_mult)
+        pa = smc["price_action"]
         news_items = fetch_news(ticker, feed_choice)
         last_price = float(df["Close"].iloc[-1])
         prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else last_price
@@ -2274,15 +2054,15 @@ else:
         if is_mobile:
             k1, k2 = st.columns(2)
             k1.metric(f"{label}", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
-            k2.metric("Valid BOS Trend", smc["trend"])
+            k2.metric("Order Flow", smc["trend"])
             k3, k4 = st.columns(2)
             k3.metric("Zone", smc["zone"])
             k4.metric("Exposure", f"{buying_power:,.0f}")
         else:
             k1, k2, k3, k4 = st.columns(4)
             k1.metric(f"{label} ({ticker})", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
-            k2.metric("Valid 50% BOS Trend", smc["trend"])
-            k3.metric("Dealing Zone", smc["zone"])
+            k2.metric("Order Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
+            k3.metric("Price Action", f"{pa['signal']} ({pa['pattern']})")
             k4.metric(f"Leveraged Exposure ({leverage}x)", f"{buying_power:,.0f}")
 
         setup = smc["setup"]
@@ -2290,54 +2070,61 @@ else:
         wa_url = build_whatsapp_share_url(label, ticker, g_interval, last_price, smc)
 
         if setup:
+            pts_move = abs(setup["tp2"] - setup["entry"])
+            pts_badge = f"✅ {pts_move:,.2f} pts (50+ Ready)" if pts_move >= min_pts_target else f"⏳ {pts_move:,.2f} pts (< {min_pts_target:.0f} pts min)"
             st.markdown(
-                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{setup['status']}</b><br>"
-                f"📌 <b>Playlist Rules:</b> {', '.join(setup['reasons'])}<br>"
-                f"🎯 <b>3 OB Entry Levels:</b> Aggressive Top <code>{setup['entry_top']:,.4f}</code> &nbsp;|&nbsp; "
-                f"Balanced 50% <code>{setup['entry']:,.4f}</code> &nbsp;|&nbsp; Safe Bottom <code>{setup['entry_bot']:,.4f}</code></div>",
+                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{setup['status']}</b> &nbsp;|&nbsp; <b>{pts_badge}</b><br>"
+                f"📌 <b>SMC + PA Confluence ({setup['score']}/5):</b> {', '.join(setup['reasons'])}</div>",
                 unsafe_allow_html=True,
             )
             s1, s2, s3, s4, s5 = st.columns(5)
-            s1.metric("50% OB Entry", f"{setup['entry']:,.4f}")
+            s1.metric("Entry Point", f"{setup['entry']:,.4f}")
             s2.metric("Stop-Loss", f"{setup['sl']:,.4f}")
             s3.metric("Target 1", f"{setup['tp1']:,.4f}")
             s4.metric("Target 2", f"{setup['tp2']:,.4f}")
-            s5.metric("Target Move", f"{setup['pts_move']:,.2f} pts")
+            s5.metric("Move (Points)", f"{pts_move:,.2f} pts")
         else:
-            st.info("⏳ Market is Sideways or waiting for a Valid 50% Retracement BOS + 4-Rule Order Block (Sweep + FVG + Unmitigated). Do not trade sideways chop.")
+            st.info("⏳ Neutral Order Flow right now. Check the Upcoming Buy & Short Entry Roadmap below.")
 
         st.markdown(
-            f"<div class='roadmap-card'><b>📐 Strong High / Strong Low (CHoCH Levels):</b> "
-            f"Strong High (Resistance) <code>{roadmap['strong_high']:,.4f}</code> &nbsp;|&nbsp; "
-            f"Strong Low (Support) <code>{roadmap['strong_low']:,.4f}</code><br>"
-            f"🟢 <b>Next Buy OB Zone:</b> <code>{roadmap['buy_zone']}</code> &nbsp;|&nbsp; "
-            f"🔴 <b>Next Short OB Zone:</b> <code>{roadmap['sell_zone']}</code></div>",
+            f"<div class='pa-card'><b>📊 Price Action Strategy:</b> <b>{pa['signal']}</b> "
+            f"&nbsp;|&nbsp; Pattern: <b>{pa['pattern']}</b> &nbsp;|&nbsp; <b>{pa['ema_trend']}</b> "
+            f"(EMA20: <code>{pa['ema20']:,.4f}</code> | EMA50: <code>{pa['ema50']:,.4f}</code>)</div>",
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f"<div class='roadmap-card'><b>🔮 Upcoming Buy &amp; Short Entry Roadmap:</b><br>"
+            f"🟢 <b>Buy Entry Zone:</b> {roadmap['buy_zone']} &nbsp;<i>({roadmap['dist_buy_pct']}% below)</i><br>"
+            f"🔴 <b>Short Entry Zone:</b> {roadmap['sell_zone']} &nbsp;<i>({roadmap['dist_sell_pct']}% above)</i><br>"
+            f"🧲 <b>Liquidity Magnets:</b> Upper BSL <code>{roadmap['bsl_target']:,.4f}</code> &nbsp;|&nbsp; Lower SSL <code>{roadmap['ssl_target']:,.4f}</code></div>",
             unsafe_allow_html=True,
         )
 
         c_ai, c_wa = st.columns([2, 1.2])
         with c_ai:
-            if st.button("🤖 Analyze Setup with Gemini AI", key="g_ai_btn", use_container_width=True, type="primary"):
+            if st.button("🤖 Analyze & Get Gemini Entry Points", key="g_ai_btn", use_container_width=True, type="primary"):
                 if not gemini_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
-                    with st.spinner("Gemini AI is analyzing Valid BOS + 4-Rule OB..."):
-                        pa_summary = f"Telugu Stock Channel SMC Only | Trend: {smc['trend']} | Zone: {smc['zone']}"
+                    with st.spinner("Gemini AI is analyzing candles, SMC, Price Action & News..."):
+                        pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']}"
                         st.session_state.ai_global_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, g_interval, round(last_price, 4), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], json.dumps({"setup": setup, "roadmap": roadmap}),
-                            tuple(n["title"] for n in news_items), gemini_key, news_lang, is_binary=False,
+                            tuple(n["title"] for n in news_items), gemini_key, news_lang,
+                            is_binary=False, recent_candles_str=format_recent_candles(df, 10),
                         )
         with c_wa:
             st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
 
         if st.session_state.ai_global_verdict:
             st.markdown(
-                f"<div class='ai-verdict-card'><b>🤖 Gemini AI SMC Verdict</b><br>{st.session_state.ai_global_verdict}</div>",
+                f"<div class='ai-verdict-card'><b>🤖 Gemini AI Independent Analysis &amp; Entry Points</b><br>{st.session_state.ai_global_verdict}</div>",
                 unsafe_allow_html=True,
             )
 
-        render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema=False, binary_mode=False)
+        render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False)
 
         with st.expander("📰 Global & Derivatives Market News", expanded=True):
             bull_c = sum(1 for n in news_items if n["sentiment"] == "Bullish")
@@ -2347,7 +2134,7 @@ else:
                 badge = "🟢" if item["sentiment"] == "Bullish" else ("🔴" if item["sentiment"] == "Bearish" else "⚪")
                 st.markdown(f"{badge} **[{item['title']}]({item['link']})** — *{item['published']}*")
 
-        st.caption("Uses live Yahoo Finance spot/COMEX/index proxies and Telugu Stock Channel SMC rules (50% BOS + 4-Rule OB). High leverage (50x–500x) carries high risk.")
+        st.caption("Uses live Yahoo Finance spot/COMEX/index proxies with SMC + Price Action. High intraday leverage (50x–500x) amplifies risk.")
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
