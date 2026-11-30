@@ -2194,7 +2194,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
     sel_bin_cat = bc1.selectbox("Binary Category", bin_cats)
     bin_dict = BINARY_ASSETS_BY_CAT[sel_bin_cat]
     sel_bin_name = bc2.selectbox("Select Binary Asset", list(bin_dict.keys()))
-    chart_engine = bc3.radio("Chart Engine", ["⚡ Abhi SMC Chart", "📺 TradingView 60fps Live"], horizontal=True, label_visibility="collapsed")
+    chart_engine = bc3.selectbox("Chart View", ["🔀 Both (SMC + 60fps Live)", "⚡ Abhi SMC Chart", "📺 TradingView 60fps Live"], index=0, label_visibility="collapsed")
     with bc4:
         if st.button("🔄 Refresh 1m", use_container_width=True):
             st.cache_data.clear()
@@ -2287,7 +2287,21 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
                 unsafe_allow_html=True,
             )
 
-        if "TradingView 60fps" in chart_engine:
+        if "Both" in chart_engine:
+            if is_mobile:
+                st.caption("⚡ Abhi SMC + Ghost Next Candle (1m)")
+                render_tradingview_chart(smc, True, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
+                st.caption("📺 TradingView 60fps Live Stream (1m)")
+                render_tradingview_live_widget(ticker, True)
+            else:
+                col_smc_c, col_tv_c = st.columns(2)
+                with col_smc_c:
+                    st.caption("⚡ Abhi SMC + OB/FVG Rectangles + Ghost Next Candle")
+                    render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
+                with col_tv_c:
+                    st.caption("📺 TradingView 60fps Live Tick Stream (1m)")
+                    render_tradingview_live_widget(ticker, False)
+        elif "TradingView 60fps" in chart_engine:
             render_tradingview_live_widget(ticker, is_mobile)
         else:
             render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
