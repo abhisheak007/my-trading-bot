@@ -190,6 +190,7 @@ BINARY_ASSETS = {
     "EUR/USD": "EURUSD=X",
     "GBP/USD": "GBPUSD=X",
     "USD/JPY": "USDJPY=X",
+    "USD/MXN": "MXN=X",
     "AUD/USD": "AUDUSD=X",
     "USD/CAD": "USDCAD=X",
     "EUR/JPY": "EURJPY=X",
@@ -279,6 +280,7 @@ def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = [col[0] for col in df.columns]
     df = df.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    df = df[(df["High"] > 0) & (df["Low"] > 0) & (df["Close"] > 0)]
     if df.index.tz is not None:
         df.index = df.index.tz_convert("Asia/Kolkata").tz_localize(None)
     return df
@@ -1065,7 +1067,8 @@ def render_tradingview_chart(
     df = df[~df.index.duplicated(keep="last")].sort_index()
     pa = smc["price_action"]
 
-    decimals = 5 if binary_mode else 2
+    last_px = float(df["Close"].iloc[-1])
+    decimals = 5 if last_px < 10 else (3 if last_px < 500 else 2)
     candles = []
     volumes = []
     ema20_pts = []
@@ -1137,6 +1140,63 @@ def render_tradingview_chart(
                 "shape": "circle",
                 "text": "Sweep",
             })
+    # Append Transparent Projected Next Candle ("Ghost Candle") for CALL/BUY or PUT/SELL
+    diffs = df.index.to_series().diff().dropna().dt.total_seconds()
+    step_sec = int(diffs.median()) if not diffs.empty and diffs.median() > 0 else 60
+    next_t_sec = last_t_sec + step_sec
+    atr_step = float(df["ATR"].iloc[-1]) if "ATR" in df.columns else abs(last_px * 0.001)
+    atr_step = max(atr_step * 0.75, last_px * 0.0003)
+
+    next_dir = None
+    if binary_mode:
+        if smc["binary_signal"]["side"] == "CALL":
+            next_dir = "CALL"
+        elif smc["binary_signal"]["side"] == "PUT":
+            next_dir = "PUT"
+    elif smc["setup"]:
+        next_dir = "CALL" if "BUY" in smc["setup"]["direction"] else "PUT"
+
+    if next_dir == "CALL":
+        g_open = round(last_px, decimals)
+        g_close = round(last_px + atr_step, decimals)
+        candles.append({
+            "time": next_t_sec,
+            "open": g_open,
+            "high": round(g_close + atr_step * 0.2, decimals),
+            "low": round(g_open - atr_step * 0.15, decimals),
+            "close": g_close,
+            "color": "rgba(0, 168, 107, 0.28)",
+            "borderColor": "#059669",
+            "wickColor": "rgba(5, 150, 105, 0.65)",
+        })
+        markers.append({
+            "time": next_t_sec,
+            "position": "aboveBar",
+            "color": "#059669",
+            "shape": "arrowUp",
+            "text": "NEXT: BUY / CALL",
+        })
+    elif next_dir == "PUT":
+        g_open = round(last_px, decimals)
+        g_close = round(last_px - atr_step, decimals)
+        candles.append({
+            "time": next_t_sec,
+            "open": g_open,
+            "high": round(g_open + atr_step * 0.15, decimals),
+            "low": round(g_close - atr_step * 0.2, decimals),
+            "close": g_close,
+            "color": "rgba(225, 29, 72, 0.28)",
+            "borderColor": "#DC2626",
+            "wickColor": "rgba(220, 38, 38, 0.65)",
+        })
+        markers.append({
+            "time": next_t_sec,
+            "position": "belowBar",
+            "color": "#DC2626",
+            "shape": "arrowDown",
+            "text": "NEXT: SELL / PUT",
+        })
+
     markers.sort(key=lambda m: m["time"])
 
     price_lines = []
@@ -1220,7 +1280,7 @@ def render_tradingview_chart(
 
         const chartEl = document.getElementById('tv-chart');
         const chart = LightweightCharts.createChart(chartEl, {{
-          width: chartEl.clientWidth || 800,
+          width: chartEl.clientWidth || window.innerWidth || 800,
           height: {chart_height},
           layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#0B2545' }},
           grid: {{ vertLines: {{ color: '#EBF1FA' }}, horzLines: {{ color: '#EBF1FA' }} }},
