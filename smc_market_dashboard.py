@@ -201,6 +201,101 @@ BINARY_ASSETS = {
     "ETH/USD": "ETH-USD",
 }
 
+GLOBAL_DERIVATIVES_CATALOG = {
+    "NSE Derivatives (Futures / Options / Gift Nifty)": {
+        "max_leverage": "Up to 500x Futures / 10x Options",
+        "default_lev": 20,
+        "assets": {
+            "Nifty 50 (Index / Gift Nifty Proxy)": "^NSEI",
+            "Bank Nifty (Index)": "^NSEBANK",
+            "FinNifty (Index)": "^CNXFIN",
+            "Reliance (Stock Fut)": "RELIANCE.NS",
+            "HDFC Bank (Stock Fut)": "HDFCBANK.NS",
+            "TCS (Stock Fut)": "TCS.NS",
+            "SBI (Stock Fut)": "SBIN.NS",
+            "Infosys (Stock Fut)": "INFY.NS",
+        },
+    },
+    "Indian Commodities (MCX Proxies in INR)": {
+        "max_leverage": "Up to 500x",
+        "default_lev": 50,
+        "assets": {
+            "MCX Gold Proxy (COMEX + INR)": "GC=F",
+            "MCX Silver Proxy (COMEX + INR)": "SI=F",
+            "MCX Copper Proxy": "HG=F",
+            "MCX Crude Oil Proxy": "CL=F",
+            "MCX Natural Gas Proxy": "NG=F",
+            "MCX Aluminum Proxy": "ALI=F",
+        },
+    },
+    "Global Commodities (COMEX)": {
+        "max_leverage": "Up to 200x",
+        "default_lev": 50,
+        "assets": {
+            "Gold (GC)": "GC=F",
+            "Silver (SI)": "SI=F",
+            "Copper (HG)": "HG=F",
+            "Crude Oil (CL)": "CL=F",
+            "Natural Gas (NG)": "NG=F",
+        },
+    },
+    "Forex (Major, Minor & Exotic)": {
+        "max_leverage": "Up to 200x",
+        "default_lev": 100,
+        "assets": {
+            "EUR/USD": "EURUSD=X",
+            "GBP/USD": "GBPUSD=X",
+            "USD/JPY": "USDJPY=X",
+            "AUD/USD": "AUDUSD=X",
+            "USD/CAD": "USDCAD=X",
+            "USD/CHF": "USDCHF=X",
+            "NZD/USD": "NZDUSD=X",
+            "EUR/GBP": "EURGBP=X",
+            "USD/MXN": "MXN=X",
+            "USD/ZAR": "ZAR=X",
+            "EUR/JPY": "EURJPY=X",
+            "GBP/JPY": "GBPJPY=X",
+            "USD/INR": "INR=X",
+        },
+    },
+    "US Stocks (NYSE & NASDAQ)": {
+        "max_leverage": "Up to 50x",
+        "default_lev": 10,
+        "assets": {
+            "Apple (AAPL)": "AAPL",
+            "NVIDIA (NVDA)": "NVDA",
+            "Tesla (TSLA)": "TSLA",
+            "Microsoft (MSFT)": "MSFT",
+            "Amazon (AMZN)": "AMZN",
+            "Meta (META)": "META",
+            "Alphabet (GOOGL)": "GOOGL",
+            "AMD (AMD)": "AMD",
+        },
+    },
+    "Global Indices": {
+        "max_leverage": "Up to 200x",
+        "default_lev": 50,
+        "assets": {
+            "S&P 500": "^GSPC",
+            "Dow Jones": "^DJI",
+            "NASDAQ 100": "^NDX",
+            "DAX (Germany)": "^GDAXI",
+            "FTSE 100 (UK)": "^FTSE",
+            "Nikkei 225 (Japan)": "^N225",
+        },
+    },
+    "Cryptocurrencies (USD & INR)": {
+        "max_leverage": "Up to 100x",
+        "default_lev": 20,
+        "assets": {
+            "Bitcoin (BTC/USD)": "BTC-USD",
+            "Ethereum (ETH/USD)": "ETH-USD",
+            "Litecoin (LTC/USD)": "LTC-USD",
+            "Ripple (XRP/USD)": "XRP-USD",
+        },
+    },
+}
+
 TRENDING_UNIVERSE = [
     ("Reliance", "RELIANCE.NS"),
     ("HDFC Bank", "HDFCBANK.NS"),
@@ -284,6 +379,19 @@ def fetch_ohlcv(ticker: str, interval: str, period: str) -> pd.DataFrame:
     if df.index.tz is not None:
         df.index = df.index.tz_convert("Asia/Kolkata").tz_localize(None)
     return df
+
+
+@st.cache_data(ttl=300)
+def get_usdinr_rate() -> float:
+    try:
+        df_fx = yf.download("INR=X", period="1d", interval="15m", progress=False, auto_adjust=False)
+        if not df_fx.empty:
+            if isinstance(df_fx.columns, pd.MultiIndex):
+                df_fx.columns = [c[0] for c in df_fx.columns]
+            return float(df_fx["Close"].dropna().iloc[-1])
+    except Exception:
+        pass
+    return 84.5
 
 
 @st.cache_data(ttl=60)
@@ -1475,6 +1583,14 @@ if "ai_trade_verdict" not in st.session_state:
     st.session_state.ai_trade_verdict = ""
 if "ai_binary_verdict" not in st.session_state:
     st.session_state.ai_binary_verdict = ""
+if "global_cat" not in st.session_state:
+    st.session_state.global_cat = list(GLOBAL_DERIVATIVES_CATALOG.keys())[0]
+if "global_label" not in st.session_state:
+    st.session_state.global_label = "Nifty 50 (Index / Gift Nifty Proxy)"
+if "global_ticker" not in st.session_state:
+    st.session_state.global_ticker = "^NSEI"
+if "ai_global_verdict" not in st.session_state:
+    st.session_state.ai_global_verdict = ""
 if "ai_news_summary" not in st.session_state:
     st.session_state.ai_news_summary = ""
 
@@ -1494,7 +1610,7 @@ st.markdown(
 nav1, nav2, nav3 = st.columns([2.2, 1.4, 1.2])
 app_mode = nav1.radio(
     "Workspace",
-    ["📈 Stocks & SMC Terminal", "⚡ Binary Trading (1m Expiry)"],
+    ["📈 Stocks & SMC Terminal", "⚡ Binary Trading (1m Expiry)", "🌐 Global & Derivatives Pro"],
     horizontal=True,
     label_visibility="collapsed",
 )
@@ -1750,7 +1866,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
 # ===========================================================================
 # MODE 2: DEDICATED BINARY TRADING (1-MINUTE CANDLES & 1-MINUTE EXPIRY ONLY)
 # ===========================================================================
-else:
+elif app_mode == "⚡ Binary Trading (1m Expiry)":
     st.subheader("⚡ Binary Trading — 1-Minute Candle & 1-Minute Expiry")
 
     # Quick Binary Asset Buttons (Forex + Metals + Crypto)
@@ -1865,3 +1981,145 @@ else:
         live_binary()
     else:
         render_binary_terminal()
+
+
+# ===========================================================================
+# MODE 3: GLOBAL & DERIVATIVES PRO (NSE, MCX, COMEX, FOREX, US, INDICES, CRYPTO)
+# ===========================================================================
+else:
+    st.subheader("🌐 Global & Derivatives Pro — Playlist Psychology + SMC + Price Action")
+
+    g_c1, g_c2, g_c3, g_c4 = st.columns([2.2, 2.0, 1.0, 1.0])
+    cat_names = list(GLOBAL_DERIVATIVES_CATALOG.keys())
+    selected_cat = g_c1.selectbox("Market Category", cat_names, index=cat_names.index(st.session_state.global_cat))
+    cat_info = GLOBAL_DERIVATIVES_CATALOG[selected_cat]
+    asset_dict = cat_info["assets"]
+    asset_keys = list(asset_dict.keys())
+    selected_asset_name = g_c2.selectbox("Select Instrument", asset_keys)
+    g_interval = g_c3.selectbox("Timeframe", ["1m", "5m", "15m", "1h", "1d"], index=1, key="g_tf")
+    g_period_map = {"1m": "5d", "5m": "5d", "15m": "1mo", "1h": "3mo", "1d": "1y"}
+    g_period = g_period_map[g_interval]
+
+    st.session_state.global_cat = selected_cat
+    st.session_state.global_label = selected_asset_name
+    st.session_state.global_ticker = asset_dict[selected_asset_name]
+
+    with g_c4:
+        st.write("")
+        if st.button("🔄 Refresh Pro", use_container_width=True):
+            st.cache_data.clear()
+
+    # Custom symbol override + Leverage Calculator
+    g_sub1, g_sub2, g_sub3 = st.columns([2.0, 1.5, 1.5])
+    custom_g = g_sub1.text_input("Custom Symbol (Optional)", placeholder="e.g. TSLA, EURUSD=X, SOL-USD, ^GSPC").strip().upper()
+    if custom_g:
+        st.session_state.global_label = custom_g
+        st.session_state.global_ticker = custom_g
+    leverage = g_sub2.number_input(f"Intraday Leverage ({cat_info['max_leverage']})", min_value=1, max_value=500, value=cat_info["default_lev"], step=5)
+    margin_cap = g_sub3.number_input("Margin Used (₹ / $)", min_value=100, value=10000, step=1000)
+
+    def render_global_terminal() -> None:
+        ticker = st.session_state.global_ticker
+        label = st.session_state.global_label
+        df = fetch_ohlcv(ticker, g_interval, g_period)
+        if df.empty:
+            st.warning(f"No live data returned for `{ticker}` on `{g_interval}` right now.")
+            return
+
+        smc = detect_smc(df, swing_lookback=swing_lookback, rr_min=rr_min, atr_mult=atr_mult)
+        pa = smc["price_action"]
+        bp = smc["binary_psychology"]
+        last_price = float(df["Close"].iloc[-1])
+        prev_price = float(df["Close"].iloc[-2]) if len(df) > 1 else last_price
+        delta = last_price - prev_price
+        usdinr = get_usdinr_rate()
+        buying_power = margin_cap * leverage
+
+        show_inr = ("MCX" in selected_cat or "Crypto" in selected_cat) and not ticker.endswith(".NS")
+        inr_str = f" (≈ ₹{last_price * usdinr:,.2f})" if show_inr else ""
+
+        if is_mobile:
+            k1, k2 = st.columns(2)
+            k1.metric(f"{label}", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
+            k2.metric("Order Flow", smc["trend"])
+            k3, k4 = st.columns(2)
+            k3.metric("Market Type", bp["market_type"])
+            k4.metric("Buying Power", f"{buying_power:,.0f}")
+        else:
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric(f"{label} ({ticker})", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
+            k2.metric("Order Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
+            k3.metric("Playlist Market Type", bp["market_type"])
+            k4.metric(f"Leveraged Exposure ({leverage}x)", f"{buying_power:,.0f}")
+
+        setup = smc["setup"]
+        roadmap = smc["roadmap"]
+        wa_url = build_whatsapp_share_url(label, ticker, g_interval, last_price, smc)
+
+        if setup:
+            st.markdown(
+                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{setup['status']}</b> "
+                f"&nbsp;|&nbsp; Confluence: <b>{setup['score']}/5</b> &nbsp;|&nbsp; {', '.join(setup['reasons'])}</div>",
+                unsafe_allow_html=True,
+            )
+            s1, s2, s3, s4, s5 = st.columns(5)
+            s1.metric("Entry", f"{setup['entry']:,.4f}")
+            s2.metric("Stop-Loss", f"{setup['sl']:,.4f}")
+            s3.metric("Target 1", f"{setup['tp1']:,.4f}")
+            s4.metric("Target 2", f"{setup['tp2']:,.4f}")
+            s5.metric("R:R", f"{setup['rr']} : 1")
+        else:
+            st.info("⏳ Neutral Order Flow. Watch the Playlist Psychology & Upcoming Roadmap below.")
+
+        st.markdown(
+            f"<div class='pa-card'><b>🧠 Playlist Candlestick Psychology + Price Action ({g_interval}):</b> "
+            f"<b>{pa['signal']}</b> ({pa['pattern']}) &nbsp;|&nbsp; <b>{pa['ema_trend']}</b><br>"
+            f"🕯️ <b>Doji:</b> {bp['doji_signal']} &nbsp;|&nbsp; 🎯 <b>Pattern:</b> {bp['sureshot']} &nbsp;|&nbsp; "
+            f"🔄 <b>FFLC:</b> {bp['fflc_signal']} &nbsp;|&nbsp; 2️⃣ <b>2nd Candle:</b> {bp['second_candle']} &nbsp;|&nbsp; ⚡ <b>Setup:</b> {bp['shorts_signal']}</div>",
+            unsafe_allow_html=True,
+        )
+
+        st.markdown(
+            f"<div class='roadmap-card'><b>🔮 Upcoming SMC Roadmap:</b> "
+            f"🟢 <b>Buy Zone:</b> {roadmap['buy_zone']} &nbsp;|&nbsp; "
+            f"🔴 <b>Sell Zone:</b> {roadmap['sell_zone']}</div>",
+            unsafe_allow_html=True,
+        )
+
+        c_ai, c_wa = st.columns([2, 1.2])
+        with c_ai:
+            if st.button("🤖 Analyze Setup with Gemini AI", key="g_ai_btn", use_container_width=True, type="primary"):
+                if not gemini_key:
+                    st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
+                else:
+                    with st.spinner("Gemini AI is analyzing SMC + Playlist Psychology..."):
+                        pa_summary = (
+                            f"{pa['signal']} | {pa['pattern']} | Market: {bp['market_type']} | "
+                            f"Doji: {bp['doji_signal']} | Pattern: {bp['sureshot']} | FFLC: {bp['fflc_signal']} | "
+                            f"2nd Candle: {bp['second_candle']} | Setup: {bp['shorts_signal']}"
+                        )
+                        st.session_state.ai_global_verdict = analyze_upcoming_market_with_gemini(
+                            label, ticker, g_interval, round(last_price, 4), smc["trend"], smc["zone"],
+                            pa_summary, smc["live_candle_desc"], json.dumps({"setup": setup, "roadmap": roadmap}),
+                            (), gemini_key, news_lang, is_binary=False,
+                        )
+        with c_wa:
+            st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
+
+        if st.session_state.ai_global_verdict:
+            st.markdown(
+                f"<div class='ai-verdict-card'><b>🤖 Gemini AI Pro Verdict</b><br>{st.session_state.ai_global_verdict}</div>",
+                unsafe_allow_html=True,
+            )
+
+        render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False)
+        st.caption("Note: Uses live Yahoo Finance spot/COMEX/index proxies and an educational leverage calculator. High intraday leverage (50x–500x) amplifies risk.")
+
+    if hasattr(st, "fragment") and run_every_val is not None:
+        @st.fragment(run_every=run_every_val)
+        def live_global() -> None:
+            render_global_terminal()
+
+        live_global()
+    else:
+        render_global_terminal()
