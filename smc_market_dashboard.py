@@ -1686,9 +1686,26 @@ def to_tradingview_symbol(ticker: str) -> str:
     return mapping.get(ticker, ticker.replace(".NS", ""))
 
 
-def render_tradingview_live_widget(ticker: str, is_mobile: bool, is_maximized: bool = False) -> None:
+def render_tradingview_live_widget(ticker: str, is_mobile: bool, is_maximized: bool = False, smc: dict | None = None, interval: str = "1") -> None:
     tv_sym = to_tradingview_symbol(ticker)
+    tv_tf_map = {"1m": "1", "5m": "5", "15m": "15", "1h": "60", "1d": "D"}
+    tv_tf = tv_tf_map.get(interval, "1")
     h = (640 if is_mobile else 820) if is_maximized else (420 if is_mobile else 560)
+    if smc:
+        obs = [o for o in smc.get("order_blocks", []) if not o.get("mitigated")]
+        ob_txt = f"{obs[-1]['bottom']:,.4f}–{obs[-1]['top']:,.4f}" if obs else "None"
+        evs = smc.get("structure_events", [])
+        ev_txt = f"{evs[-1]['label']} ({evs[-1]['direction']} @ {evs[-1]['price']:,.4f})" if evs else "Pending"
+        rm = smc.get("roadmap", {})
+        st.markdown(
+            f"<div style='background:#F4F7FB;border:1px solid #D6E2F5;border-radius:8px;padding:7px 12px;margin-bottom:6px;font-size:12px;color:#0B2545;'>"
+            f"📺 <b>TradingView 60fps + SMC:</b> Flow <b>{smc.get('trend', 'Neutral')}</b> &nbsp;|&nbsp; "
+            f"🟥 <b>Red OB:</b> <code>{ob_txt}</code> &nbsp;|&nbsp; "
+            f"🔵🟡 <b>BOS/CHoCH:</b> <code>{ev_txt}</code> &nbsp;|&nbsp; "
+            f"🧲 <b>BSL/SSL:</b> <code>{rm.get('bsl_target', 0):,.4f}</code> / <code>{rm.get('ssl_target', 0):,.4f}</code>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
     widget_html = f"""
     <div class="tradingview-widget-container" style="height:{h}px;width:100%;">
       <div id="tv_live_box" style="height:{h}px;width:100%;"></div>
@@ -1697,36 +1714,19 @@ def render_tradingview_live_widget(ticker: str, is_mobile: bool, is_maximized: b
       new TradingView.widget({{
         "autosize": true,
         "symbol": "{tv_sym}",
-        "interval": "1",
+        "interval": "{tv_tf}",
         "timezone": "Asia/Kolkata",
         "theme": "light",
         "style": "1",
         "locale": "en",
         "allow_symbol_change": true,
+        "studies": ["MAExp@tv-basicstudies"],
         "container_id": "tv_live_box"
       }});
       </script>
     </div>
     """
     components.html(widget_html, height=h + 10, scrolling=False)
-
-
-def render_heatcharting_widget(label: str, is_mobile: bool, is_maximized: bool = False) -> None:
-    h = (640 if is_mobile else 820) if is_maximized else (440 if is_mobile else 580)
-    st.markdown(
-        f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;'>"
-        f"<span style='font-size:12px;color:#0B2545;font-weight:600;'>🔥 HeatCharting Free Order Flow &amp; Charts ({label})</span>"
-        f"<a href='https://heatcharting.com/chart' target='_blank' style='font-size:12px;font-weight:700;color:#1D63DC;text-decoration:none;'>🚀 Open HeatCharting Fullscreen ↗</a>"
-        f"</div>",
-        unsafe_allow_html=True,
-    )
-    hc_html = f"""
-    <iframe src="https://heatcharting.com/chart"
-            style="width:100%;height:{h}px;border:1px solid #DCE6F5;border-radius:10px;background:#FFFFFF;"
-            allow="fullscreen; clipboard-read; clipboard-write">
-    </iframe>
-    """
-    components.html(hc_html, height=h + 12, scrolling=False)
 
 
 # ---------------------------------------------------------------------------
@@ -2313,7 +2313,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
     mc1, mc2, mc3, mc4 = st.columns([2.0, 1.0, 1.5, 0.9])
     sel_stock_name = mc1.selectbox("Select Market / Stock", list(stock_choices.keys()), label_visibility="collapsed")
     interval = mc2.selectbox("Timeframe", ["1m", "5m", "15m", "1h"], index=1, label_visibility="collapsed")
-    m1_chart_view = mc3.selectbox("Chart View", ["⚡ Abhi SMC Chart", "🔥 HeatCharting Live (Free)", "📺 TradingView 60fps Live", "🔀 Both (SMC + HeatCharting)", "🔀 Both (SMC + TradingView)"], index=0, label_visibility="collapsed")
+    m1_chart_view = mc3.selectbox("Chart View", ["⚡ Abhi SMC 60fps Chart", "📺 TradingView 60fps + SMC", "🔀 Both (SMC + TradingView 60fps)"], index=0, label_visibility="collapsed")
     with mc4:
         if st.button("🔄 Refresh", use_container_width=True):
             st.cache_data.clear()
@@ -2442,14 +2442,9 @@ if app_mode == "📈 Stocks & SMC Terminal":
             with c_a:
                 render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck, is_maximized=is_max)
             with c_b:
-                if "HeatCharting" in m1_chart_view:
-                    render_heatcharting_widget(label, is_mobile, is_maximized=is_max)
-                else:
-                    render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
-        elif "HeatCharting" in m1_chart_view:
-            render_heatcharting_widget(label, is_mobile, is_maximized=is_max)
-        elif "60fps" in m1_chart_view:
-            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
+                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max, smc=smc, interval=interval)
+        elif "TradingView" in m1_chart_view:
+            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max, smc=smc, interval=interval)
         else:
             render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck, is_maximized=is_max)
 
@@ -2528,7 +2523,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
     sel_bin_cat = bc1.selectbox("Binary Category", bin_cats)
     bin_dict = BINARY_ASSETS_BY_CAT[sel_bin_cat]
     sel_bin_name = bc2.selectbox("Select Binary Asset", list(bin_dict.keys()))
-    chart_engine = bc3.selectbox("Chart View", ["🔀 Both (SMC + HeatCharting)", "🔀 Both (SMC + 60fps Live)", "⚡ Abhi SMC Chart", "🔥 HeatCharting Live (Free)", "📺 TradingView 60fps Live"], index=0, label_visibility="collapsed")
+    chart_engine = bc3.selectbox("Chart View", ["🔀 Both (SMC + TradingView 60fps)", "⚡ Abhi SMC 60fps Chart", "📺 TradingView 60fps + SMC"], index=0, label_visibility="collapsed")
     with bc4:
         if st.button("🔄 Refresh 1m", use_container_width=True):
             st.cache_data.clear()
@@ -2642,30 +2637,19 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
             st.rerun()
         is_max_b = st.session_state.chart_maximized
         if "Both" in chart_engine:
-            use_hc = "HeatCharting" in chart_engine
             if is_mobile or is_max_b:
-                st.caption("⚡ Abhi SMC + Transparent Ghost Next Candle (1m)")
+                st.caption("⚡ Abhi SMC 60fps + Transparent Ghost Next Candle (1m)")
                 render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
-                if use_hc:
-                    render_heatcharting_widget(label, is_mobile, is_maximized=is_max_b)
-                else:
-                    st.caption("📺 TradingView 60fps Live Stream (1m)")
-                    render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
+                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b, smc=smc, interval="1m")
             else:
                 col_smc_c, col_tv_c = st.columns(2)
                 with col_smc_c:
-                    st.caption("⚡ Abhi SMC + OB/FVG Rectangles + Transparent Ghost Next Candle")
+                    st.caption("⚡ Abhi SMC 60fps + Red OB / Blue BOS / Yellow CHoCH + Ghost Candle")
                     render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
                 with col_tv_c:
-                    if use_hc:
-                        render_heatcharting_widget(label, False, is_maximized=is_max_b)
-                    else:
-                        st.caption("📺 TradingView 60fps Live Tick Stream (1m)")
-                        render_tradingview_live_widget(ticker, False, is_maximized=is_max_b)
-        elif "HeatCharting" in chart_engine:
-            render_heatcharting_widget(label, is_mobile, is_maximized=is_max_b)
-        elif "TradingView 60fps" in chart_engine:
-            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
+                    render_tradingview_live_widget(ticker, False, is_maximized=is_max_b, smc=smc, interval="1m")
+        elif "TradingView" in chart_engine:
+            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b, smc=smc, interval="1m")
         else:
             render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
 
@@ -2708,7 +2692,7 @@ else:
             st.cache_data.clear()
 
     g_sub1, g_sub2, g_sub3, g_sub4, g_sub5 = st.columns([1.4, 1.4, 1.1, 1.0, 1.0])
-    g_chart_view = g_sub1.selectbox("Chart View", ["⚡ Abhi Chart", "🔥 HeatCharting Live (Free)", "📺 TradingView 60fps Live", "🔀 Both (SMC + HeatCharting)", "🔀 Both (SMC + TradingView)"], index=0, key="g_cv")
+    g_chart_view = g_sub1.selectbox("Chart View", ["⚡ Abhi SMC 60fps Chart", "📺 TradingView 60fps + SMC", "🔀 Both (SMC + TradingView 60fps)"], index=0, key="g_cv")
     custom_g = g_sub2.text_input("Custom Symbol", placeholder="TSLA, EURUSD=X").strip().upper()
     if custom_g:
         st.session_state.global_label = custom_g
@@ -2828,14 +2812,9 @@ else:
             with c_a:
                 render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3, is_maximized=is_max_g)
             with c_b:
-                if "HeatCharting" in g_chart_view:
-                    render_heatcharting_widget(label, is_mobile, is_maximized=is_max_g)
-                else:
-                    render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
-        elif "HeatCharting" in g_chart_view:
-            render_heatcharting_widget(label, is_mobile, is_maximized=is_max_g)
-        elif "60fps" in g_chart_view:
-            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
+                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g, smc=smc, interval=g_interval)
+        elif "TradingView" in g_chart_view:
+            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g, smc=smc, interval=g_interval)
         else:
             render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3, is_maximized=is_max_g)
 
