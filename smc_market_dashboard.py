@@ -1799,9 +1799,31 @@ def render_tradingview_chart(
                 "label": fvg["type"],
             })
 
+    # Keep ONLY the latest active BOS / CHoCH (remove old/used ones)
+    all_evs = smc.get("structure_events", [])
+    latest_bos = next((e for e in reversed(all_evs) if e["label"] == "BOS"), None)
+    latest_choch = next((e for e in reversed(all_evs) if e["label"] == "CHoCH"), None)
+    active_evs = []
+    if latest_bos and latest_choch:
+        if latest_choch["pos"] > latest_bos["pos"]:
+            # New CHoCH supersedes old BOS
+            active_evs = [latest_choch]
+        else:
+            # New BOS formed; drop old CHoCH if BOS is strictly newer by >1 event
+            bos_count_after = sum(1 for e in all_evs if e["label"] == "BOS" and e["pos"] > latest_choch["pos"])
+            active_evs = [latest_bos] if bos_count_after >= 2 else [latest_choch, latest_bos]
+    elif latest_bos:
+        active_evs = [latest_bos]
+    elif latest_choch:
+        active_evs = [latest_choch]
+
+    atr_now = float(df["ATR"].iloc[-1]) if "ATR" in df.columns else abs(last_px * 0.002)
+    near_thresh = max(atr_now * 2.0, last_px * 0.0035)
+    near_alerts = []
+
     markers = []
     if show_structure:
-        for ev in smc["structure_events"][-4:]:
+        for ev in active_evs:
             is_bull = ev["direction"] == "Bullish"
             markers.append({
                 "time": int(ev["time"].timestamp()),
@@ -1892,23 +1914,48 @@ def render_tradingview_chart(
 
     price_lines = []
     if show_structure:
-        for ev in smc["structure_events"][-4:]:
+        for ev in active_evs:
+            ev_px = float(ev["price"])
+            is_near = abs(last_px - ev_px) <= near_thresh
+            if is_near:
+                near_alerts.append(f"⚡ NEAR {ev['label']}")
             if ev["label"] == "CHoCH":
                 price_lines.append({
-                    "price": round(float(ev["price"]), decimals),
-                    "color": "rgba(234, 179, 8, 0.72)",
-                    "lineWidth": 2,
-                    "lineStyle": 0,
-                    "title": f"CHoCH ({ev['direction']})",
+                    "price": round(ev_px, decimals),
+                    "color": "rgba(234, 179, 8, 0.96)" if is_near else "rgba(234, 179, 8, 0.62)",
+                    "lineWidth": 3 if is_near else 1,
+                    "lineStyle": 0 if is_near else 2,
+                    "title": f"⚡ NEAR CHoCH ({ev['direction']})" if is_near else f"CHoCH ({ev['direction']})",
                 })
             else:
                 price_lines.append({
-                    "price": round(float(ev["price"]), decimals),
-                    "color": "rgba(29, 99, 220, 0.68)",
+                    "price": round(ev_px, decimals),
+                    "color": "rgba(29, 99, 220, 0.95)" if is_near else "rgba(29, 99, 220, 0.58)",
+                    "lineWidth": 3 if is_near else 1,
+                    "lineStyle": 0 if is_near else 2,
+                    "title": f"⚡ NEAR BOS ({ev['direction']})" if is_near else f"BOS ({ev['direction']})",
+                })
+
+    if show_ob:
+        for ob in [o for o in smc["order_blocks"] if not o["mitigated"]][-3:]:
+            ob_mid = (float(ob["top"]) + float(ob["bottom"])) / 2.0
+            if abs(last_px - ob_mid) <= near_thresh or (float(ob["bottom"]) <= last_px <= float(ob["top"])):
+                near_alerts.append("⚡ NEAR RED OB")
+                price_lines.append({
+                    "price": round(float(ob["top"]), decimals),
+                    "color": "rgba(220, 38, 38, 0.88)",
                     "lineWidth": 2,
                     "lineStyle": 0,
-                    "title": f"BOS ({ev['direction']})",
+                    "title": "⚡ NEAR OB TOP",
                 })
+                price_lines.append({
+                    "price": round(float(ob["bottom"]), decimals),
+                    "color": "rgba(220, 38, 38, 0.88)",
+                    "lineWidth": 2,
+                    "lineStyle": 0,
+                    "title": "⚡ NEAR OB LOW",
+                })
+                break
     roadmap = smc["roadmap"]
     if binary_mode:
         bp = smc["binary_psychology"]
@@ -1950,7 +1997,7 @@ def render_tradingview_chart(
     </head>
     <body>
       <div class="tv-toolbar">
-        <span id="tool-hint"><b>Abhi TradingView</b> — Scroll/Pinch Zoom • Drag Pan • Shaded OB &amp; FVG Rectangles</span>
+        <span id="tool-hint"><b>Abhi TradingView</b> — {" &nbsp;|&nbsp; ".join(near_alerts) if near_alerts else "Active BOS/CHoCH Only • Shaded Red OB &amp; FVG"}</span>
         <div class="tv-btns">
           <button id="btn-rect" onclick="toggleRectTool()">▭ Rectangle Tool</button>
           <button onclick="clearRects()">🗑️ Clear</button>
