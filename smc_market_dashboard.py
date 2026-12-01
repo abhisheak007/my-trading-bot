@@ -473,9 +473,9 @@ def scan_best_setups(assets_dict: dict, interval: str, period: str, mode: str = 
                     "Ticker": ticker,
                     "Live": "🟢" if is_live else "🔴",
                     "Signal": sig["call_put"],
-                    "Score": sig["confidence"],
+                    "Strength %": f"{sig.get('strength_pct', 50)}% ({sig.get('strength_label', 'MODERATE')})",
+                    "Score": sig.get("strength_pct", 50),
                     "Price": round(last_px, 5),
-                    "Entry": sig["entry_trigger"],
                     "Side": sig["side"],
                 })
             else:
@@ -488,9 +488,7 @@ def scan_best_setups(assets_dict: dict, interval: str, period: str, mode: str = 
                         "Signal": f"{setup['direction']} ({setup['status']})",
                         "Score": setup["score"],
                         "Price": round(last_px, 4),
-                        "Entry": setup["entry"],
-                        "SL": setup["sl"],
-                        "TP": setup["tp2"],
+                        "Basis": setup.get("basis", "SMC + PA"),
                     })
         except Exception:
             continue
@@ -499,9 +497,12 @@ def scan_best_setups(assets_dict: dict, interval: str, period: str, mode: str = 
 
 
 @st.cache_data(ttl=300)
-def fetch_news(ticker: str, feed_choice: str, limit: int = 10) -> list[dict]:
+def fetch_news(ticker: str, feed_choice: str, limit: int = 10, fallback_query: str = "") -> list[dict]:
     url = DEFAULT_RSS_FEEDS[feed_choice].format(ticker=ticker)
     parsed = feedparser.parse(url)
+    if not parsed.entries and fallback_query:
+        q = urllib.parse.quote(f"{fallback_query} market news")
+        parsed = feedparser.parse(f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en")
     items = []
     for entry in parsed.entries[:limit]:
         title = entry.get("title", "").strip()
@@ -598,31 +599,31 @@ def analyze_upcoming_market_with_gemini(
     )
     if is_binary:
         prompt = (
-            f"You are an expert Smart Money Concepts (SMC) & Price Action analyst for 1-minute Binary Options. {lang_instruction}\n"
-            f"Use ONLY SMC and Price Action to give exact numbers in 4 crisp lines:\n"
-            f"1. Verdict: CALL (Buy) / PUT (Sell) / WAIT + Confidence (High/Medium/Low)\n"
-            f"2. Exact 1m Entry Point: exact price to enter CALL or PUT\n"
-            f"3. SMC + Price Action Reason: Order Block, FVG, Sweep/IDM, BOS/CHoCH, Candle Pattern, 20/50 EMA\n"
-            f"4. Invalidation Warning.\n\n"
+            f"You are an expert Smart Money Concepts (SMC) & 1-Minute Binary Candle Psychology analyst. {lang_instruction}\n"
+            f"Do NOT include entry price or stop-loss points. Use ONLY SMC and Candle Psychology in 4 crisp lines:\n"
+            f"1. Next 1m Candle Move: CALL (Higher) / PUT (Lower) / WAIT + Strength % (0-100%)\n"
+            f"2. Candle Pressure & Rejection: body strength, wick rejection, momentum, S&R position\n"
+            f"3. SMC + Price Action Reason: Order Block, FVG, Sweep/IDM, BOS/CHoCH, 20/50 EMA\n"
+            f"4. Caution / Chop Warning.\n\n"
             f"Asset: {label} ({ticker}) | 1m Price: {last_price}\n"
             f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
             f"Last 10 Candles: {recent_candles_str}\n"
-            f"SMC Levels: {roadmap_json}"
+            f"SMC Context: {roadmap_json}"
         )
     else:
         headlines = "\n".join(f"- {h}" for h in headlines_tuple[:5]) if headlines_tuple else "None"
         prompt = (
             f"You are an expert Smart Money Concepts (SMC) & Price Action analyst. {lang_instruction}\n"
-            f"Use ONLY SMC and Price Action (no RSI/MACD/Bollinger) to give exact entries in 4 crisp lines:\n"
-            f"1. Bias & Confidence: BUY / SELL / WAIT (High / Medium / Low)\n"
-            f"2. Exact Entry Point(s), Stop-Loss & Target: specific numeric Buy or Short Entry, SL, and TP1/TP2\n"
+            f"Do NOT give entry points or stop-loss points. Use ONLY SMC and Price Action in 4 crisp lines:\n"
+            f"1. Market Bias & Strength: BULLISH / BEARISH / NEUTRAL (High / Medium / Low)\n"
+            f"2. Expected Next Move & Liquidity Magnets: where price is likely drawn next (BSL/SSL/OB/FVG)\n"
             f"3. SMC + Price Action Reason: Valid BOS/CHoCH, Order Block, FVG, Liquidity Sweep, Pin Bar/Engulfing, 20/50 EMA, and News\n"
             f"4. Invalidation / Risk Warning.\n\n"
             f"Market: {label} ({ticker}) on {interval} | Live Price: {last_price}\n"
             f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
             f"Momentum: {live_candle_desc}\n"
             f"Last 10 Candles: {recent_candles_str}\n"
-            f"SMC Levels: {roadmap_json}\n"
+            f"SMC Context: {roadmap_json}\n"
             f"Headlines:\n{headlines}"
         )
     return call_gemini_text(prompt, api_key)
@@ -635,14 +636,11 @@ def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price:
     if setup:
         text = (
             f"📊 *Abhi TradingView | {label}* ({ticker} | {interval})\n"
-            f"🎯 Signal: *{setup['direction']}* ({setup['status']})\n"
+            f"🎯 Bias: *{setup['direction']}* ({setup['status']})\n"
             f"📈 Price Action: {pa['signal']} ({pa['pattern']})\n"
-            f"💰 Live Price: {last_price:,.4f}\n"
-            f"✅ Entry: *{setup['entry']:,.4f}*\n"
-            f"🛑 Stop-Loss: *{setup['sl']:,.4f}*\n"
-            f"🎯 Target 1: *{setup['tp1']:,.4f}*\n"
-            f"🎯 Target 2: *{setup['tp2']:,.4f}*\n"
-            f"⚖️ R:R = {setup['rr']} : 1"
+            f"💰 Live Price: {last_price:,.4f} | Confluence: *{setup['score']}/5*\n"
+            f"🟢 Buy OB Zone: {roadmap['buy_zone']}\n"
+            f"🔴 Sell OB Zone: {roadmap['sell_zone']}"
         )
     else:
         text = (
@@ -657,11 +655,11 @@ def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price:
 
 def build_binary_whatsapp_url(label: str, ticker: str, last_price: float, bin_sig: dict, pa: dict) -> str:
     text = (
-        f"⚡ *Abhi TradingView | 1m Binary Signal*\n"
+        f"⚡ *Abhi TradingView | 1m Binary Next Candle*\n"
         f"🪙 Asset: *{label}* ({ticker}) | Expiry: *1 Minute*\n"
-        f"🎯 Signal: *{bin_sig['call_put']}* (Confidence: {bin_sig['confidence']}/5)\n"
+        f"🎯 Next Candle: *{bin_sig['call_put']}*\n"
+        f"💪 Trade Strength: *{bin_sig.get('strength_pct', 50)}% ({bin_sig.get('strength_label', 'MODERATE')})*\n"
         f"💰 Live Price: {last_price:,.5f}\n"
-        f"✅ 1m Entry Trigger: *{bin_sig['entry_trigger']}*\n"
         f"📈 Price Action: {pa['pattern']} ({pa['signal']})\n"
         f"📌 Reason: {', '.join(bin_sig['reasons'])}"
     )
@@ -910,6 +908,41 @@ def detect_binary_psychology(df: pd.DataFrame) -> dict:
         elif c_last < o_last and lower_w <= rng_last * 0.06 and upper_w > body_last * 0.4:
             masterclass_candle = "Bearish Headless (Weaker)"
 
+    # 9. Advanced Candle Micro-Structure Reading (Body %, Wick Pressure, 3-Bar Momentum, S&R Position)
+    body_pct = round(body_last / rng_last * 100.0, 1)
+    upper_wick_pct = round(upper_w / rng_last * 100.0, 1)
+    lower_wick_pct = round(lower_w / rng_last * 100.0, 1)
+
+    if lower_wick_pct >= 42.0 and c_last >= o_last:
+        candle_pressure = "Strong Buyer Rejection (Lower Wick)"
+    elif upper_wick_pct >= 42.0 and c_last <= o_last:
+        candle_pressure = "Strong Seller Rejection (Upper Wick)"
+    elif body_pct >= 65.0 and c_last > o_last:
+        candle_pressure = "Solid Bullish Body Control"
+    elif body_pct >= 65.0 and c_last < o_last:
+        candle_pressure = "Solid Bearish Body Control"
+    else:
+        candle_pressure = "Balanced / Indecision"
+
+    momentum_dir = "Flat"
+    if len(df) >= 3:
+        b_list = [abs(float(df["Close"].iloc[k]) - float(df["Open"].iloc[k])) for k in (-3, -2, -1)]
+        c_list = [float(df["Close"].iloc[k]) > float(df["Open"].iloc[k]) for k in (-3, -2, -1)]
+        if all(c_list) and b_list[2] >= b_list[1] * 0.9:
+            momentum_dir = "Bullish Acceleration (3 Green)"
+        elif not any(c_list) and b_list[2] >= b_list[1] * 0.9:
+            momentum_dir = "Bearish Acceleration (3 Red)"
+        elif c_list[1] and c_list[2]:
+            momentum_dir = "Bullish Follow-Through"
+        elif (not c_list[1]) and (not c_list[2]):
+            momentum_dir = "Bearish Follow-Through"
+
+    snr_pos = "Mid-Range"
+    if (snr_high - c_last) <= snr_tol:
+        snr_pos = "At Resistance Zone"
+    elif (c_last - snr_low) <= snr_tol:
+        snr_pos = "At Support Zone"
+
     return {
         "market_type": market_type,
         "market_ok": market_ok,
@@ -923,6 +956,12 @@ def detect_binary_psychology(df: pd.DataFrame) -> dict:
         "fflc_signal": fflc_signal,
         "second_candle": second_candle,
         "shorts_signal": shorts_signal,
+        "body_pct": body_pct,
+        "upper_wick_pct": upper_wick_pct,
+        "lower_wick_pct": lower_wick_pct,
+        "candle_pressure": candle_pressure,
+        "momentum_dir": momentum_dir,
+        "snr_pos": snr_pos,
     }
 
 
@@ -1293,8 +1332,8 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
     roadmap = {
         "bsl_target": round(recent_high, 5),
         "ssl_target": round(recent_low, 5),
-        "buy_zone": f"{buy_entry:,.4f} (SL {buy_sl:,.4f}) via {buy_label}",
-        "sell_zone": f"{sell_entry:,.4f} (SL {sell_sl:,.4f}) via {sell_label}",
+        "buy_zone": f"{buy_entry:,.4f} via {buy_label}",
+        "sell_zone": f"{sell_entry:,.4f} via {sell_label}",
         "dist_buy_pct": round(dist_buy_pct, 2),
         "dist_sell_pct": round(dist_sell_pct, 2),
     }
@@ -1453,52 +1492,100 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         put_score += 1
         put_reasons.append("Bearish Tailless")
 
+    # Add advanced candle micro-structure bonuses
+    if "Buyer" in bin_psych.get("candle_pressure", "") or "Bullish Body" in bin_psych.get("candle_pressure", ""):
+        call_score += 1
+        call_reasons.append(bin_psych["candle_pressure"])
+    elif "Seller" in bin_psych.get("candle_pressure", "") or "Bearish Body" in bin_psych.get("candle_pressure", ""):
+        put_score += 1
+        put_reasons.append(bin_psych["candle_pressure"])
+
+    if "Bullish" in bin_psych.get("momentum_dir", ""):
+        call_score += 1
+        call_reasons.append(bin_psych["momentum_dir"])
+    elif "Bearish" in bin_psych.get("momentum_dir", ""):
+        put_score += 1
+        put_reasons.append(bin_psych["momentum_dir"])
+
+    if bin_psych.get("snr_pos") == "At Support Zone":
+        call_score += 1
+        call_reasons.append("Support Bounce Zone")
+    elif bin_psych.get("snr_pos") == "At Resistance Zone":
+        put_score += 1
+        put_reasons.append("Resistance Rejection Zone")
+
+    lean_side = "CALL" if call_score >= put_score else "PUT"
+    win_score = max(call_score, put_score)
+    score_gap = abs(call_score - put_score)
+    raw_strength = min(98, max(35, 42 + win_score * 5 + score_gap * 4))
+
+    def _tier(pct: int, side_lbl: str) -> str:
+        if pct >= 80:
+            return f"🔥 SURESHOT STRONG {side_lbl}"
+        if pct >= 66:
+            return f"✅ GOOD {side_lbl}"
+        if pct >= 52:
+            return f"⚠️ MODERATE {side_lbl}"
+        return "🛑 WEAK / AVOID"
+
     if not bin_psych["market_ok"]:
         binary_signal = {
             "call_put": "AVOID / WAIT — Stuck Choppy Market (R-G-R-G)",
             "side": "WAIT",
+            "lean_side": lean_side,
+            "strength_pct": 28,
+            "strength_label": "🛑 WEAK / AVOID",
             "confidence": 1,
-            "entry_trigger": "Skip trades until market forms a clean Trend or Ranging SNR",
-            "reasons": ["Stuck linear market detected"],
+            "reasons": ["Stuck linear R-G-R-G chop detected"],
         }
     elif bin_psych["is_exhaustion"]:
         binary_signal = {
             "call_put": "AVOID / WAIT — Exhaustion Candle Detected",
             "side": "WAIT",
+            "lean_side": lean_side,
+            "strength_pct": 32,
+            "strength_label": "🛑 WEAK / AVOID",
             "confidence": 1,
-            "entry_trigger": "Abnormally big shaved candle signals exhaustion / reversal risk",
-            "reasons": ["Buyer/Seller Exhaustion Candle"],
+            "reasons": ["Abnormally large shaved exhaustion candle"],
         }
     elif bin_psych.get("is_abnormal_wick"):
         binary_signal = {
             "call_put": "AVOID / WAIT — Abnormal 3x+ Wick Hammer",
             "side": "WAIT",
+            "lean_side": lean_side,
+            "strength_pct": 30,
+            "strength_label": "🛑 WEAK / AVOID",
             "confidence": 1,
-            "entry_trigger": "Excessive 3x+ wicks indicate unstable price action (Stay Away)",
-            "reasons": ["Abnormal 3x+ Wick Hammer"],
+            "reasons": ["Excessive 3x+ wicks indicate unstable price"],
         }
     elif call_score >= 3 and call_score > put_score:
         binary_signal = {
-            "call_put": "CALL (HIGHER) — 1m Expiry",
+            "call_put": "CALL (HIGHER) — Next 1m Candle",
             "side": "CALL",
+            "lean_side": "CALL",
+            "strength_pct": raw_strength,
+            "strength_label": _tier(raw_strength, "CALL"),
             "confidence": min(5, call_score),
-            "entry_trigger": f"Enter CALL at {last_close:,.5f} (or next 1m candle open)",
             "reasons": call_reasons,
         }
     elif put_score >= 3 and put_score > call_score:
         binary_signal = {
-            "call_put": "PUT (LOWER) — 1m Expiry",
+            "call_put": "PUT (LOWER) — Next 1m Candle",
             "side": "PUT",
+            "lean_side": "PUT",
+            "strength_pct": raw_strength,
+            "strength_label": _tier(raw_strength, "PUT"),
             "confidence": min(5, put_score),
-            "entry_trigger": f"Enter PUT at {last_close:,.5f} (or next 1m candle open)",
             "reasons": put_reasons,
         }
     else:
         binary_signal = {
-            "call_put": "WAIT — No High-Probability 1m Binary Setup",
+            "call_put": f"WAIT — Weak Setup (Leaning {lean_side})",
             "side": "WAIT",
+            "lean_side": lean_side,
+            "strength_pct": min(54, raw_strength),
+            "strength_label": "⚠️ MODERATE / WAIT",
             "confidence": max(call_score, put_score),
-            "entry_trigger": f"Wait for pullback to {buy_entry:,.5f} (CALL) or {sell_entry:,.5f} (PUT)",
             "reasons": call_reasons if call_score >= put_score else put_reasons,
         }
 
@@ -1541,9 +1628,9 @@ def to_tradingview_symbol(ticker: str) -> str:
     return mapping.get(ticker, ticker.replace(".NS", ""))
 
 
-def render_tradingview_live_widget(ticker: str, is_mobile: bool) -> None:
+def render_tradingview_live_widget(ticker: str, is_mobile: bool, is_maximized: bool = False) -> None:
     tv_sym = to_tradingview_symbol(ticker)
-    h = 460 if is_mobile else 620
+    h = (640 if is_mobile else 820) if is_maximized else (420 if is_mobile else 560)
     widget_html = f"""
     <div class="tradingview-widget-container" style="height:{h}px;width:100%;">
       <div id="tv_live_box" style="height:{h}px;width:100%;"></div>
@@ -1579,6 +1666,7 @@ def render_tradingview_chart(
     show_ema: bool,
     binary_mode: bool = False,
     chart_key: str = "default",
+    is_maximized: bool = False,
 ) -> None:
     df = smc["df"].copy()
     df = df[~df.index.duplicated(keep="last")].sort_index()
@@ -1665,85 +1753,82 @@ def render_tradingview_chart(
     atr_step = max(atr_step * 0.75, last_px * 0.0003)
 
     next_dir = None
+    strength_pct = 70
+    is_lean = False
     if binary_mode:
-        if smc["binary_signal"]["side"] == "CALL":
-            next_dir = "CALL"
-        elif smc["binary_signal"]["side"] == "PUT":
-            next_dir = "PUT"
+        bsig = smc["binary_signal"]
+        strength_pct = bsig.get("strength_pct", 55)
+        if bsig["side"] in ("CALL", "PUT"):
+            next_dir = bsig["side"]
+        else:
+            next_dir = bsig.get("lean_side", "CALL")
+            is_lean = True
     elif smc["setup"]:
         next_dir = "CALL" if "BUY" in smc["setup"]["direction"] else "PUT"
 
+    scale_f = max(0.55, min(1.35, strength_pct / 75.0))
+    proj_step = atr_step * scale_f
+    alpha_fill = "0.18" if is_lean else "0.34"
+
     if next_dir == "CALL":
         g_open = round(last_px, decimals)
-        g_close = round(last_px + atr_step, decimals)
+        g_close = round(last_px + proj_step, decimals)
         candles.append({
             "time": next_t_sec,
             "open": g_open,
-            "high": round(g_close + atr_step * 0.2, decimals),
-            "low": round(g_open - atr_step * 0.15, decimals),
+            "high": round(g_close + proj_step * 0.22, decimals),
+            "low": round(g_open - proj_step * 0.15, decimals),
             "close": g_close,
-            "color": "rgba(0, 168, 107, 0.28)",
+            "color": f"rgba(0, 168, 107, {alpha_fill})",
             "borderColor": "#059669",
-            "wickColor": "rgba(5, 150, 105, 0.65)",
+            "wickColor": "rgba(5, 150, 105, 0.70)",
         })
+        lbl = f"LEAN {strength_pct}% CALL" if is_lean else f"NEXT {strength_pct}% CALL"
         markers.append({
             "time": next_t_sec,
             "position": "aboveBar",
             "color": "#059669",
             "shape": "arrowUp",
-            "text": "NEXT: BUY / CALL",
+            "text": lbl,
         })
     elif next_dir == "PUT":
         g_open = round(last_px, decimals)
-        g_close = round(last_px - atr_step, decimals)
+        g_close = round(last_px - proj_step, decimals)
         candles.append({
             "time": next_t_sec,
             "open": g_open,
-            "high": round(g_open + atr_step * 0.15, decimals),
-            "low": round(g_close - atr_step * 0.2, decimals),
+            "high": round(g_open + proj_step * 0.15, decimals),
+            "low": round(g_close - proj_step * 0.22, decimals),
             "close": g_close,
-            "color": "rgba(225, 29, 72, 0.28)",
+            "color": f"rgba(225, 29, 72, {alpha_fill})",
             "borderColor": "#DC2626",
-            "wickColor": "rgba(220, 38, 38, 0.65)",
+            "wickColor": "rgba(220, 38, 38, 0.70)",
         })
+        lbl = f"LEAN {strength_pct}% PUT" if is_lean else f"NEXT {strength_pct}% PUT"
         markers.append({
             "time": next_t_sec,
             "position": "belowBar",
             "color": "#DC2626",
             "shape": "arrowDown",
-            "text": "NEXT: SELL / PUT",
+            "text": lbl,
         })
 
     markers.sort(key=lambda m: m["time"])
 
     price_lines = []
-    setup = smc["setup"]
     roadmap = smc["roadmap"]
     if binary_mode:
-        last_close = round(float(df["Close"].iloc[-1]), decimals)
-        bin_sig = smc["binary_signal"]
-        if bin_sig["side"] == "CALL":
-            price_lines.append({"price": last_close, "color": "#059669", "lineWidth": 2, "lineStyle": 0, "title": "1m CALL ENTRY"})
-        elif bin_sig["side"] == "PUT":
-            price_lines.append({"price": last_close, "color": "#E11D48", "lineWidth": 2, "lineStyle": 0, "title": "1m PUT ENTRY"})
         bp = smc["binary_psychology"]
         if bp["doji_high"] is not None and bp["doji_low"] is not None:
             price_lines.append({"price": bp["doji_high"], "color": "#7C3AED", "lineWidth": 1, "lineStyle": 2, "title": "Doji High"})
             price_lines.append({"price": bp["doji_low"], "color": "#7C3AED", "lineWidth": 1, "lineStyle": 2, "title": "Doji Low"})
-    elif setup:
-        price_lines.extend([
-            {"price": setup["entry"], "color": "#1D63DC", "lineWidth": 2, "lineStyle": 0, "title": "ENTRY"},
-            {"price": setup["sl"], "color": "#DC2626", "lineWidth": 2, "lineStyle": 2, "title": "STOP LOSS"},
-            {"price": setup["tp1"], "color": "#059669", "lineWidth": 1, "lineStyle": 3, "title": "TP1"},
-            {"price": setup["tp2"], "color": "#047857", "lineWidth": 2, "lineStyle": 0, "title": "TP2"},
-        ])
 
     price_lines.extend([
         {"price": roadmap["bsl_target"], "color": "#64748B", "lineWidth": 1, "lineStyle": 3, "title": "BSL High"},
         {"price": roadmap["ssl_target"], "color": "#64748B", "lineWidth": 1, "lineStyle": 3, "title": "SSL Low"},
     ])
 
-    chart_height = 450 if is_mobile else 620
+    chart_height = (620 if is_mobile else 820) if is_maximized else (400 if is_mobile else 560)
     initial_bars = 35 if is_mobile else 55
 
     html_code = f"""
@@ -2000,6 +2085,47 @@ def render_tradingview_chart(
     components.html(html_code, height=chart_height + 54, scrolling=False)
 
 
+
+def render_gemini_news_assistant(
+    ticker: str,
+    label: str,
+    feed_choice: str,
+    news_lang: str,
+    gemini_key: str,
+    state_key: str,
+    expanded: bool = False,
+) -> list[dict]:
+    news_items = fetch_news(ticker, feed_choice, limit=10, fallback_query=label)
+    with st.expander(f"📰 Gemini AI News Assistant — {label}", expanded=expanded):
+        na1, na2 = st.columns([2, 3])
+        with na1:
+            if st.button("🤖 Analyze News Impact with Gemini AI", key=f"btn_{state_key}", use_container_width=True, type="primary"):
+                if not gemini_key:
+                    st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
+                elif news_items:
+                    headlines_t = tuple(n["title"] for n in news_items)
+                    with st.spinner("Gemini AI is reading live market news..."):
+                        st.session_state[state_key] = summarize_news_with_gemini(headlines_t, f"{label} ({ticker})", gemini_key, news_lang)
+                else:
+                    st.info("No live headlines found for this symbol right now.")
+        with na2:
+            if st.session_state.get(state_key) and st.button("Clear News AI", key=f"clr_{state_key}"):
+                st.session_state[state_key] = ""
+
+        if st.session_state.get(state_key):
+            st.markdown(
+                f"<div class='ai-verdict-card'><b>🤖 Gemini AI News Impact ({label})</b><br>{st.session_state[state_key]}</div>",
+                unsafe_allow_html=True,
+            )
+
+        bull_c = sum(1 for n in news_items if n["sentiment"] == "Bullish")
+        bear_c = sum(1 for n in news_items if n["sentiment"] == "Bearish")
+        st.markdown(f"**Headline Sentiment:** 🟢 {bull_c} Bullish | 🔴 {bear_c} Bearish | ⚪ {len(news_items) - bull_c - bear_c} Neutral")
+        for item in news_items[:8]:
+            badge = "🟢" if item["sentiment"] == "Bullish" else ("🔴" if item["sentiment"] == "Bearish" else "⚪")
+            st.markdown(f"{badge} **[{item['title']}]({item['link']})** — *{item['published']}*")
+    return news_items
+
 # ---------------------------------------------------------------------------
 # App State, Top 2-Mode Menu & Hero Header
 # ---------------------------------------------------------------------------
@@ -2025,6 +2151,12 @@ if "ai_global_verdict" not in st.session_state:
     st.session_state.ai_global_verdict = ""
 if "ai_news_summary" not in st.session_state:
     st.session_state.ai_news_summary = ""
+if "ai_bin_news_summary" not in st.session_state:
+    st.session_state.ai_bin_news_summary = ""
+if "ai_glob_news_summary" not in st.session_state:
+    st.session_state.ai_glob_news_summary = ""
+if "chart_maximized" not in st.session_state:
+    st.session_state.chart_maximized = False
 
 global_gemini_key, has_global_key = get_global_gemini_key()
 
@@ -2032,23 +2164,22 @@ st.markdown(
     """
     <div class="hero-banner">
         <p class="hero-title">💎 Abhi TradingView</p>
-        <div class="hero-sub">Stocks &amp; SMC Terminal + Dedicated 1-Minute Binary Trading Mode • On-Demand Gemini AI</div>
+        <div class="hero-sub">Stocks &amp; SMC • 1-Min Binary Sureshot • Global &amp; Derivatives Pro • Gemini AI News &amp; Chart Assistant</div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# Top Navigation Menu: Two Completely Separate Modes + View Toggle
-nav1, nav2, nav3 = st.columns([2.2, 1.4, 1.2])
-app_mode = nav1.radio(
+# Top Dropdown Menus: Workspace + Desktop/Mobile + Auto-Refresh
+nav1, nav2, nav3 = st.columns([2.0, 1.3, 1.1])
+app_mode = nav1.selectbox(
     "Workspace",
     ["📈 Stocks & SMC Terminal", "⚡ Binary Trading (1m Expiry)", "🌐 Global & Derivatives Pro"],
-    horizontal=True,
-    label_visibility="collapsed",
+    index=0,
 )
-view_mode = nav2.radio("Layout Mode", ["💻 Desktop View", "📱 Mobile View"], horizontal=True, label_visibility="collapsed")
+view_mode = nav2.selectbox("Layout Version", ["💻 Desktop Version", "📱 Mobile Version"], index=0)
 is_mobile = "Mobile" in view_mode
-refresh_sec = nav3.selectbox("Auto-Refresh", ["Off", "5 sec", "10 sec", "30 sec"], index=2, label_visibility="collapsed")
+refresh_sec = nav3.selectbox("Auto-Refresh", ["Off", "5 sec", "10 sec", "30 sec"], index=2)
 
 with st.sidebar:
     st.header("⚙️ Chart & Strategy Settings")
@@ -2110,7 +2241,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
             st.session_state["m1_scan"] = scan_best_setups(stock_choices, interval, period, mode="smc")
         if st.session_state.get("m1_scan"):
             best = st.session_state["m1_scan"][0]
-            st.success(f"**Best Ready Setup:** {best['Live']} **{best['Name']}** ({best['Ticker']}) — **{best['Signal']}** | Entry: `{best['Entry']}` | SL: `{best['SL']}` | TP: `{best['TP']}` (Score {best['Score']}/5)")
+            st.success(f"**Best Ready Setup:** {best['Live']} **{best['Name']}** ({best['Ticker']}) — **{best['Signal']}** | Price: `{best['Price']}` | Confluence: `{best['Score']}/5`")
             st.dataframe(pd.DataFrame(st.session_state["m1_scan"]), use_container_width=True)
 
     def render_stocks_terminal() -> None:
@@ -2148,36 +2279,16 @@ if app_mode == "📈 Stocks & SMC Terminal":
         wa_url = build_whatsapp_share_url(label, ticker, interval, last_price, smc)
 
         if setup:
-            risk_per_unit = max(abs(setup["entry"] - setup["sl"]), 0.01)
-            risk_amount = capital * (risk_pct / 100.0)
-            qty = int(risk_amount // risk_per_unit)
-
-            st.markdown(
-                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{setup['status']}</b> "
-                f"&nbsp;|&nbsp; Confluence: <b>{setup['score']}/5</b> &nbsp;|&nbsp; Qty: <b>{max(qty, 1)}</b> "
-                f"&nbsp;|&nbsp; {', '.join(setup['reasons'])}</div>",
-                unsafe_allow_html=True,
-            )
-
-            if is_mobile:
-                s1, s2 = st.columns(2)
-                s1.metric("Upcoming Entry", f"{setup['entry']:,.2f}")
-                s2.metric("Stop-Loss", f"{setup['sl']:,.2f}")
-                s3, s4 = st.columns(2)
-                s3.metric("Target 1", f"{setup['tp1']:,.2f}")
-                s4.metric(f"Target 2 (R:R {setup['rr']})", f"{setup['tp2']:,.2f}")
+            col_sig_m1, col_wa_m1 = st.columns([4.2, 1.2]) if not is_mobile else (st.container(), st.container())
+            with col_sig_m1:
+                st.markdown(
+                    f"<div class='setup-card'><b>🎯 Market Bias: {setup['direction']}</b> — <b>{setup['status']}</b> "
+                    f"&nbsp;|&nbsp; Confluence: <b>{setup['score']}/5</b> &nbsp;|&nbsp; Basis: <b>{setup['basis']}</b><br>"
+                    f"📌 <b>SMC + PA Confluence:</b> {', '.join(setup['reasons'])}</div>",
+                    unsafe_allow_html=True,
+                )
+            with col_wa_m1:
                 st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
-            else:
-                col_metrics, col_wa = st.columns([4.2, 1.2])
-                with col_metrics:
-                    s1, s2, s3, s4, s5 = st.columns(5)
-                    s1.metric("Upcoming Entry", f"{setup['entry']:,.2f}")
-                    s2.metric("Stop-Loss", f"{setup['sl']:,.2f}")
-                    s3.metric("Target 1", f"{setup['tp1']:,.2f}")
-                    s4.metric("Target 2", f"{setup['tp2']:,.2f}")
-                    s5.metric("Reward : Risk", f"{setup['rr']} : 1")
-                with col_wa:
-                    st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
         else:
             st.info("⏳ Neutral Order Flow right now. Use the Upcoming Market Roadmap below.")
             st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share Update on WhatsApp</a>', unsafe_allow_html=True)
@@ -2227,17 +2338,22 @@ if app_mode == "📈 Stocks & SMC Terminal":
         for idx, (cname, passed) in enumerate(smc["checks"].items()):
             chk_cols[idx % (2 if is_mobile else 4)].write(f"{'✅' if passed else '⏳'} **{cname}**")
 
+        max_lbl = "🗕 Minimize Chart" if st.session_state.chart_maximized else "⛶ Maximize Chart"
+        if st.button(max_lbl, key="max_btn_m1"):
+            st.session_state.chart_maximized = not st.session_state.chart_maximized
+            st.rerun()
+        is_max = st.session_state.chart_maximized
         ck = f"m1_{ticker}_{interval}"
         if "Both" in m1_chart_view:
-            c_a, c_b = (st.container(), st.container()) if is_mobile else st.columns(2)
+            c_a, c_b = (st.container(), st.container()) if (is_mobile or is_max) else st.columns(2)
             with c_a:
-                render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck)
+                render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck, is_maximized=is_max)
             with c_b:
-                render_tradingview_live_widget(ticker, is_mobile)
+                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
         elif "60fps" in m1_chart_view:
-            render_tradingview_live_widget(ticker, is_mobile)
+            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
         else:
-            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck)
+            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck, is_maximized=is_max)
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
@@ -2251,7 +2367,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
     tab_trending, tab_news = st.tabs(["🔥 Today's Trending Stocks", "🤖 Gemini AI & Daily News"])
 
     with tab_trending:
-        st.caption("Click any trending stock to load its live Abhi TradingView chart and upcoming Entry/SL/Target zones.")
+        st.caption("Click any trending stock to load its live Abhi TradingView chart and upcoming SMC + Price Action zones.")
         if st.button("🔥 Load Trending Stocks Now", key="load_trend_btn"):
             st.session_state["trend_df_cache"] = scan_trending_stocks()
         trend_df = st.session_state.get("trend_df_cache", pd.DataFrame())
@@ -2332,7 +2448,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
             st.session_state["m2_scan"] = scan_best_setups(bin_dict, "1m", "5d", mode="binary")
         if st.session_state.get("m2_scan"):
             best = st.session_state["m2_scan"][0]
-            st.success(f"**Best 1m Binary Signal:** {best['Live']} **{best['Name']}** — **{best['Signal']}** (Confidence {best['Score']}/5) | {best['Entry']}")
+            st.success(f"**Best 1m Binary Next Candle:** {best['Live']} **{best['Name']}** — **{best['Signal']}** | Strength: **{best['Strength %']}**")
             st.dataframe(pd.DataFrame(st.session_state["m2_scan"]), use_container_width=True)
 
     def render_binary_terminal() -> None:
@@ -2366,27 +2482,33 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
             k3.metric("Next 1m Candle In", f"{sec_left} sec")
             k4.metric("1m Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
 
-        # Binary CALL / PUT / WAIT Signal Banner
+        # Binary Next-Candle Move & Strength % Banner (NO Entry/SL)
         wa_bin_url = build_binary_whatsapp_url(label, ticker, last_price, bin_sig, pa)
+        strength_pct = bin_sig.get("strength_pct", 50)
+        strength_lbl = bin_sig.get("strength_label", "⚠️ MODERATE")
         col_sig, col_wa = st.columns([4.2, 1.2]) if not is_mobile else (st.container(), st.container())
         with col_sig:
             card_cls = "binary-call-card" if bin_sig["side"] == "CALL" else ("binary-put-card" if bin_sig["side"] == "PUT" else "setup-card")
             icon = "🟢" if bin_sig["side"] == "CALL" else ("🔴" if bin_sig["side"] == "PUT" else "⏳")
             st.markdown(
                 f"<div class='{card_cls}'><b>{icon} {bin_sig['call_put']}</b> "
-                f"&nbsp;|&nbsp; Confidence: <b>{bin_sig['confidence']}/5</b><br>"
-                f"🎯 <b>1-Minute Entry:</b> {bin_sig['entry_trigger']}<br>"
-                f"📌 <b>SMC + PA Confluence:</b> {', '.join(bin_sig['reasons']) if bin_sig['reasons'] else 'Waiting for clean 1m setup'}</div>",
+                f"&nbsp;|&nbsp; Next Candle Strength: <b>{strength_pct}% ({strength_lbl})</b><br>"
+                f"📌 <b>SMC + Candle Confluence:</b> {', '.join(bin_sig['reasons']) if bin_sig['reasons'] else 'Waiting for clean 1m setup'}</div>",
                 unsafe_allow_html=True,
             )
+            st.progress(min(100, max(0, int(strength_pct))) / 100.0, text=f"Next 1m Candle Trade Strength: {strength_pct}% — {strength_lbl}")
         with col_wa:
             st.markdown(f'<a class="wa-share-btn" href="{wa_bin_url}" target="_blank">📲 Share 1m Signal</a>', unsafe_allow_html=True)
 
         bp = smc["binary_psychology"]
-        ex_text = "⚠️ Exhaustion Candle (Avoid Continuation!)" if bp["is_exhaustion"] else "✅ Normal Candle Size"
+        ex_text = "⚠️ Exhaustion Candle (Avoid!)" if bp["is_exhaustion"] else "✅ Normal Candle Size"
         st.markdown(
-            f"<div class='pa-card'><b>📊 1m Price Action &amp; Psychology:</b> <b>{pa['signal']}</b> ({pa['pattern']})<br>"
-            f"🧭 <b>Market:</b> {bp['market_type']} &nbsp;|&nbsp; 🕯️ <b>Candle Strength:</b> {bp.get('masterclass_candle', 'Normal')} &nbsp;|&nbsp; 🎯 <b>Pattern:</b> {bp['sureshot']}<br>🕯️ <b>Doji:</b> {bp['doji_signal']} &nbsp;|&nbsp; 🔄 <b>FFLC:</b> {bp['fflc_signal']} &nbsp;|&nbsp; 2️⃣ <b>2nd Candle:</b> {bp['second_candle']} &nbsp;|&nbsp; ⚡ <b>Setup:</b> {bp['shorts_signal']} &nbsp;|&nbsp; {ex_text}</div>",
+            f"<div class='pa-card'><b>🔬 Advanced Candle Reading:</b> Body <code>{bp.get('body_pct', 0)}%</code> | "
+            f"Upper Wick <code>{bp.get('upper_wick_pct', 0)}%</code> | Lower Wick <code>{bp.get('lower_wick_pct', 0)}%</code> | "
+            f"<b>{bp.get('candle_pressure', 'Balanced')}</b><br>"
+            f"⚡ <b>Momentum:</b> {bp.get('momentum_dir', 'Flat')} &nbsp;|&nbsp; 📍 <b>S&amp;R:</b> {bp.get('snr_pos', 'Mid-Range')} &nbsp;|&nbsp; "
+            f"🧭 <b>Market:</b> {bp['market_type']} &nbsp;|&nbsp; 🕯️ <b>Candle Type:</b> {bp.get('masterclass_candle', 'Normal')}<br>"
+            f"🎯 <b>Sureshot:</b> {bp['sureshot']} &nbsp;|&nbsp; 🕯️ <b>Doji:</b> {bp['doji_signal']} &nbsp;|&nbsp; 🔄 <b>FFLC:</b> {bp['fflc_signal']} &nbsp;|&nbsp; 2️⃣ <b>2nd Candle:</b> {bp['second_candle']} &nbsp;|&nbsp; {ex_text}</div>",
             unsafe_allow_html=True,
         )
 
@@ -2414,24 +2536,31 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
                 unsafe_allow_html=True,
             )
 
+        max_lbl_b = "🗕 Minimize Chart" if st.session_state.chart_maximized else "⛶ Maximize Chart"
+        if st.button(max_lbl_b, key="max_btn_m2"):
+            st.session_state.chart_maximized = not st.session_state.chart_maximized
+            st.rerun()
+        is_max_b = st.session_state.chart_maximized
         if "Both" in chart_engine:
-            if is_mobile:
-                st.caption("⚡ Abhi SMC + Ghost Next Candle (1m)")
-                render_tradingview_chart(smc, True, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m")
+            if is_mobile or is_max_b:
+                st.caption("⚡ Abhi SMC + Transparent Ghost Next Candle (1m)")
+                render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
                 st.caption("📺 TradingView 60fps Live Stream (1m)")
-                render_tradingview_live_widget(ticker, True)
+                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
             else:
                 col_smc_c, col_tv_c = st.columns(2)
                 with col_smc_c:
-                    st.caption("⚡ Abhi SMC + OB/FVG Rectangles + Ghost Next Candle")
-                    render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m")
+                    st.caption("⚡ Abhi SMC + OB/FVG Rectangles + Transparent Ghost Next Candle")
+                    render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
                 with col_tv_c:
                     st.caption("📺 TradingView 60fps Live Tick Stream (1m)")
-                    render_tradingview_live_widget(ticker, False)
+                    render_tradingview_live_widget(ticker, False, is_maximized=is_max_b)
         elif "TradingView 60fps" in chart_engine:
-            render_tradingview_live_widget(ticker, is_mobile)
+            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
         else:
-            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m")
+            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
+
+        render_gemini_news_assistant(ticker, label, feed_choice, news_lang, gemini_key, "ai_bin_news_summary", expanded=False)
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
@@ -2484,7 +2613,7 @@ else:
             st.session_state["m3_scan"] = scan_best_setups(asset_dict, g_interval, g_period, mode="playlist")
         if st.session_state.get("m3_scan"):
             best = st.session_state["m3_scan"][0]
-            st.success(f"**Best Ready Trade:** {best['Live']} **{best['Name']}** — **{best['Signal']}** | Entry: `{best['Entry']}` | SL: `{best['SL']}` | TP: `{best['TP']}`")
+            st.success(f"**Best Ready Setup:** {best['Live']} **{best['Name']}** — **{best['Signal']}** | Price: `{best['Price']}` | Confluence: `{best['Score']}/5`")
             st.dataframe(pd.DataFrame(st.session_state["m3_scan"]), use_container_width=True)
 
     def render_global_terminal() -> None:
@@ -2533,18 +2662,10 @@ else:
             pts_badge = f"✅ {pts_move:,.2f} pts (50+ Ready)" if pts_move >= min_pts_target else f"⏳ {pts_move:,.2f} pts (< {min_pts_target:.0f} pts min)"
             live_note = mkt_status if is_live else f"{mkt_status} — Next Open Planning Only"
             st.markdown(
-                f"<div class='setup-card'><b>🎯 {setup['direction']}</b> — <b>{pts_badge}</b> &nbsp;|&nbsp; <b>{live_note}</b><br>"
-                f"📌 <b>SMC + PA Rules:</b> {', '.join(setup['reasons'])}<br>"
-                f"🎯 <b>3 OB Entry Tiers:</b> Aggressive Top <code>{setup['entry_top']:,.4f}</code> &nbsp;|&nbsp; "
-                f"Balanced 50% <code>{setup['entry']:,.4f}</code> &nbsp;|&nbsp; Safe Bottom <code>{setup['entry_bot']:,.4f}</code></div>",
+                f"<div class='setup-card'><b>🎯 Market Bias: {setup['direction']}</b> — <b>{pts_badge}</b> &nbsp;|&nbsp; <b>{live_note}</b> &nbsp;|&nbsp; Confluence: <b>{setup['score']}/5</b><br>"
+                f"📌 <b>SMC + PA Rules:</b> {', '.join(setup['reasons'])}</div>",
                 unsafe_allow_html=True,
             )
-            s1, s2, s3, s4, s5 = st.columns(5)
-            s1.metric("50% OB Entry", f"{setup['entry']:,.4f}")
-            s2.metric("Stop-Loss", f"{setup['sl']:,.4f}")
-            s3.metric("Target 1", f"{setup['tp1']:,.4f}")
-            s4.metric("Target 2", f"{setup['tp2']:,.4f}")
-            s5.metric("Move (Points)", f"{pts_move:,.2f} pts")
         else:
             st.info("⏳ Market is Sideways or waiting for a Valid 50% Retracement BOS + 4-Rule Order Block (Sweep + FVG + Unmitigated).")
 
@@ -2570,7 +2691,7 @@ else:
                 if not gemini_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
-                    with st.spinner("Gemini AI is analyzing SMC + Price Action exact entries..."):
+                    with st.spinner("Gemini AI is analyzing SMC + Price Action..."):
                         pa_summary = f"{pa['signal']} | {pa['pattern']} | {pa['ema_trend']} | Status: {mkt_status}"
                         st.session_state.ai_global_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, g_interval, round(last_price, 4), smc["trend"], smc["zone"],
@@ -2583,29 +2704,28 @@ else:
 
         if st.session_state.ai_global_verdict:
             st.markdown(
-                f"<div class='ai-verdict-card'><b>🤖 Gemini AI SMC + Price Action Exact Entries</b><br>{st.session_state.ai_global_verdict}</div>",
+                f"<div class='ai-verdict-card'><b>🤖 Gemini AI SMC + Price Action Analysis</b><br>{st.session_state.ai_global_verdict}</div>",
                 unsafe_allow_html=True,
             )
 
+        max_lbl_g = "🗕 Minimize Chart" if st.session_state.chart_maximized else "⛶ Maximize Chart"
+        if st.button(max_lbl_g, key="max_btn_m3"):
+            st.session_state.chart_maximized = not st.session_state.chart_maximized
+            st.rerun()
+        is_max_g = st.session_state.chart_maximized
         ck3 = f"m3_{ticker}_{g_interval}"
         if "Both" in g_chart_view:
-            c_a, c_b = (st.container(), st.container()) if is_mobile else st.columns(2)
+            c_a, c_b = (st.container(), st.container()) if (is_mobile or is_max_g) else st.columns(2)
             with c_a:
-                render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3)
+                render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3, is_maximized=is_max_g)
             with c_b:
-                render_tradingview_live_widget(ticker, is_mobile)
+                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
         elif "60fps" in g_chart_view:
-            render_tradingview_live_widget(ticker, is_mobile)
+            render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
         else:
-            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3)
+            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3, is_maximized=is_max_g)
 
-        with st.expander("📰 Global & Derivatives Market News", expanded=True):
-            bull_c = sum(1 for n in news_items if n["sentiment"] == "Bullish")
-            bear_c = sum(1 for n in news_items if n["sentiment"] == "Bearish")
-            st.markdown(f"**Headline Sentiment:** 🟢 {bull_c} Bullish | 🔴 {bear_c} Bearish | ⚪ {len(news_items) - bull_c - bear_c} Neutral")
-            for item in news_items:
-                badge = "🟢" if item["sentiment"] == "Bullish" else ("🔴" if item["sentiment"] == "Bearish" else "⚪")
-                st.markdown(f"{badge} **[{item['title']}]({item['link']})** — *{item['published']}*")
+        render_gemini_news_assistant(ticker, label, feed_choice, news_lang, gemini_key, "ai_glob_news_summary", expanded=True)
 
         st.caption("Uses live Yahoo Finance spot/COMEX/index proxies with SMC Playlist + Price Action. High leverage (50x–500x) carries high risk.")
 
