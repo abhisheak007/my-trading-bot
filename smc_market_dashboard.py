@@ -449,6 +449,55 @@ def scan_trending_stocks() -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+@st.cache_data(ttl=45)
+def scan_best_setups(assets_dict: dict, interval: str, period: str, mode: str = "smc") -> list[dict]:
+    """Scan all charts in a watchlist and rank the best ready-to-trade setups."""
+    results = []
+    for name, ticker in list(assets_dict.items())[:10]:
+        try:
+            df = fetch_ohlcv(ticker, interval, period)
+            if df.empty or len(df) < 30:
+                continue
+            if interval == "1m":
+                df = df.tail(150)
+            if mode == "playlist":
+                res = detect_price_action_playlist(df, swing_lookback=5, rr_min=2.0, min_points=50.0)
+            else:
+                res = detect_smc(df, swing_lookback=5, rr_min=2.0, atr_mult=0.15)
+            last_px = float(df["Close"].iloc[-1])
+            _, is_live = get_market_status(df, ticker, interval)
+            if mode == "binary":
+                sig = res["binary_signal"]
+                results.append({
+                    "Name": name,
+                    "Ticker": ticker,
+                    "Live": "🟢" if is_live else "🔴",
+                    "Signal": sig["call_put"],
+                    "Score": sig["confidence"],
+                    "Price": round(last_px, 5),
+                    "Entry": sig["entry_trigger"],
+                    "Side": sig["side"],
+                })
+            else:
+                setup = res["setup"]
+                if setup:
+                    results.append({
+                        "Name": name,
+                        "Ticker": ticker,
+                        "Live": "🟢" if is_live else "🔴",
+                        "Signal": f"{setup['direction']} ({setup['status']})",
+                        "Score": setup["score"],
+                        "Price": round(last_px, 4),
+                        "Entry": setup["entry"],
+                        "SL": setup["sl"],
+                        "TP": setup["tp2"],
+                    })
+        except Exception:
+            continue
+    results.sort(key=lambda x: (x["Live"] == "🟢", x["Score"]), reverse=True)
+    return results
+
+
 @st.cache_data(ttl=300)
 def fetch_news(ticker: str, feed_choice: str, limit: int = 10) -> list[dict]:
     url = DEFAULT_RSS_FEEDS[feed_choice].format(ticker=ticker)
@@ -1487,6 +1536,7 @@ def render_tradingview_chart(
     show_structure: bool,
     show_ema: bool,
     binary_mode: bool = False,
+    chart_key: str = "default",
 ) -> None:
     df = smc["df"].copy()
     df = df[~df.index.duplicated(keep="last")].sort_index()
@@ -1858,6 +1908,7 @@ def render_tradingview_chart(
           redrawAll();
         }});
 
+        const storageKey = 'abhi_tv_zoom_{chart_key}';
         function zoomBars(count) {{
           const total = candles.length;
           if (total > count) {{
@@ -1868,8 +1919,29 @@ def render_tradingview_chart(
           setTimeout(redrawAll, 30);
         }}
 
-        chart.timeScale().subscribeVisibleLogicalRangeChange(() => redrawAll());
-        zoomBars({initial_bars});
+        // Restore saved zoom/pan position so auto-refresh never zooms out
+        const savedRangeRaw = localStorage.getItem(storageKey);
+        if (savedRangeRaw) {{
+          try {{
+            const saved = JSON.parse(savedRangeRaw);
+            if (typeof saved.from === 'number' && typeof saved.to === 'number') {{
+              chart.timeScale().setVisibleLogicalRange(saved);
+            }} else {{
+              zoomBars({initial_bars});
+            }}
+          }} catch (e) {{
+            zoomBars({initial_bars});
+          }}
+        }} else {{
+          zoomBars({initial_bars});
+        }}
+
+        chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {{
+          if (range) {{
+            localStorage.setItem(storageKey, JSON.stringify(range));
+          }}
+          redrawAll();
+        }});
         resizeCanvas();
 
         const ro = new ResizeObserver(() => {{
@@ -1971,38 +2043,33 @@ run_every_val = run_every_map[refresh_sec]
 # MODE 1: STOCKS & SMC TERMINAL (Unchanged, Separate Workspace)
 # ===========================================================================
 if app_mode == "📈 Stocks & SMC Terminal":
-    c_tf, c_ref = st.columns([1.2, 1.0])
-    interval = c_tf.selectbox("Timeframe", ["1m", "5m", "15m", "1h"], index=1)
-    period_map = {"1m": "1d", "5m": "5d", "15m": "1mo", "1h": "3mo"}
-    period = period_map[interval]
-    with c_ref:
-        st.write("")
-        if st.button("🔄 Refresh Now", use_container_width=True):
+    stock_choices = {**CORE_MARKETS, **{name: t for name, t in TRENDING_UNIVERSE}}
+    mc1, mc2, mc3, mc4 = st.columns([2.0, 1.0, 1.5, 0.9])
+    sel_stock_name = mc1.selectbox("Select Market / Stock", list(stock_choices.keys()), label_visibility="collapsed")
+    interval = mc2.selectbox("Timeframe", ["1m", "5m", "15m", "1h"], index=1, label_visibility="collapsed")
+    m1_chart_view = mc3.selectbox("Chart View", ["⚡ Abhi SMC Chart", "📺 TradingView 60fps Live", "🔀 Both Charts"], index=0, label_visibility="collapsed")
+    with mc4:
+        if st.button("🔄 Refresh", use_container_width=True):
             st.cache_data.clear()
 
-    if is_mobile:
-        r1 = st.columns(3)
-        r2 = st.columns(3)
-        all_slots = r1 + r2
+    period_map = {"1m": "1d", "5m": "5d", "15m": "1mo", "1h": "3mo"}
+    period = period_map[interval]
+
+    custom_t = st.text_input("Or Type Custom Symbol", placeholder="e.g. TATAPOWER.NS, NVDA, SOL-USD", label_visibility="collapsed").strip().upper()
+    if custom_t:
+        st.session_state.active_label = custom_t
+        st.session_state.active_ticker = custom_t
     else:
-        all_slots = st.columns(len(CORE_MARKETS) + 1)
+        st.session_state.active_label = sel_stock_name
+        st.session_state.active_ticker = stock_choices[sel_stock_name]
 
-    for idx, (m_name, m_ticker) in enumerate(CORE_MARKETS.items()):
-        btn_type = "primary" if st.session_state.active_ticker == m_ticker else "secondary"
-        if all_slots[idx].button(m_name, use_container_width=True, type=btn_type):
-            st.session_state.active_label = m_name
-            st.session_state.active_ticker = m_ticker
-            st.session_state.ai_trade_verdict = ""
-            st.session_state.ai_news_summary = ""
-            st.rerun()
-
-    with all_slots[-1]:
-        custom_t = st.text_input("Custom", placeholder="SBIN.NS", label_visibility="collapsed").strip().upper()
-        if custom_t and custom_t != st.session_state.active_ticker:
-            st.session_state.active_label = custom_t
-            st.session_state.active_ticker = custom_t
-            st.session_state.ai_trade_verdict = ""
-            st.session_state.ai_news_summary = ""
+    with st.expander("🏆 Auto-Analyze All Stocks & Show Best Ready Trade", expanded=False):
+        if st.button("🔍 Scan Best Stock / Index Setup Now", type="primary", key="scan_m1"):
+            st.session_state["m1_scan"] = scan_best_setups(stock_choices, interval, period, mode="smc")
+        if st.session_state.get("m1_scan"):
+            best = st.session_state["m1_scan"][0]
+            st.success(f"**Best Ready Setup:** {best['Live']} **{best['Name']}** ({best['Ticker']}) — **{best['Signal']}** | Entry: `{best['Entry']}` | SL: `{best['SL']}` | TP: `{best['TP']}` (Score {best['Score']}/5)")
+            st.dataframe(pd.DataFrame(st.session_state["m1_scan"]), use_container_width=True)
 
     def render_stocks_terminal() -> None:
         ticker = st.session_state.active_ticker
@@ -2119,7 +2186,17 @@ if app_mode == "📈 Stocks & SMC Terminal":
         for idx, (cname, passed) in enumerate(smc["checks"].items()):
             chk_cols[idx % (2 if is_mobile else 4)].write(f"{'✅' if passed else '⏳'} **{cname}**")
 
-        render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False)
+        ck = f"m1_{ticker}_{interval}"
+        if "Both" in m1_chart_view:
+            c_a, c_b = (st.container(), st.container()) if is_mobile else st.columns(2)
+            with c_a:
+                render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck)
+            with c_b:
+                render_tradingview_live_widget(ticker, is_mobile)
+        elif "60fps" in m1_chart_view:
+            render_tradingview_live_widget(ticker, is_mobile)
+        else:
+            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck)
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
@@ -2207,6 +2284,14 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
         st.session_state.binary_label = custom_bin
         st.session_state.binary_ticker = custom_bin
 
+    with st.expander("🏆 Auto-Analyze All Binary Pairs & Show Best 1m Signal", expanded=False):
+        if st.button("🔍 Scan Best 1m Binary Setup Now", type="primary", key="scan_m2"):
+            st.session_state["m2_scan"] = scan_best_setups(bin_dict, "1m", "5d", mode="binary")
+        if st.session_state.get("m2_scan"):
+            best = st.session_state["m2_scan"][0]
+            st.success(f"**Best 1m Binary Signal:** {best['Live']} **{best['Name']}** — **{best['Signal']}** (Confidence {best['Score']}/5) | {best['Entry']}")
+            st.dataframe(pd.DataFrame(st.session_state["m2_scan"]), use_container_width=True)
+
     def render_binary_terminal() -> None:
         ticker = st.session_state.binary_ticker
         label = st.session_state.binary_label
@@ -2290,21 +2375,21 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
         if "Both" in chart_engine:
             if is_mobile:
                 st.caption("⚡ Abhi SMC + Ghost Next Candle (1m)")
-                render_tradingview_chart(smc, True, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
+                render_tradingview_chart(smc, True, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m")
                 st.caption("📺 TradingView 60fps Live Stream (1m)")
                 render_tradingview_live_widget(ticker, True)
             else:
                 col_smc_c, col_tv_c = st.columns(2)
                 with col_smc_c:
                     st.caption("⚡ Abhi SMC + OB/FVG Rectangles + Ghost Next Candle")
-                    render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
+                    render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m")
                 with col_tv_c:
                     st.caption("📺 TradingView 60fps Live Tick Stream (1m)")
                     render_tradingview_live_widget(ticker, False)
         elif "TradingView 60fps" in chart_engine:
             render_tradingview_live_widget(ticker, is_mobile)
         else:
-            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True)
+            render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m")
 
     if hasattr(st, "fragment") and run_every_val is not None:
         @st.fragment(run_every=run_every_val)
@@ -2329,8 +2414,8 @@ else:
     asset_dict = cat_info["assets"]
     asset_keys = list(asset_dict.keys())
     selected_asset_name = g_c2.selectbox("Select Instrument", asset_keys)
-    g_interval = g_c3.selectbox("Timeframe", ["5m", "15m", "1h", "1d"], index=1, key="g_tf")
-    g_period_map = {"5m": "5d", "15m": "1mo", "1h": "3mo", "1d": "1y"}
+    g_interval = g_c3.selectbox("Timeframe", ["1m", "5m", "15m", "1h", "1d"], index=1, key="g_tf")
+    g_period_map = {"1m": "5d", "5m": "5d", "15m": "1mo", "1h": "3mo", "1d": "1y"}
     g_period = g_period_map[g_interval]
 
     st.session_state.global_cat = selected_cat
@@ -2342,19 +2427,29 @@ else:
         if st.button("🔄 Refresh Pro", use_container_width=True):
             st.cache_data.clear()
 
-    g_sub1, g_sub2, g_sub3, g_sub4 = st.columns([1.8, 1.3, 1.2, 1.2])
-    custom_g = g_sub1.text_input("Custom Symbol (Optional)", placeholder="e.g. TSLA, EURUSD=X, SOL-USD").strip().upper()
+    g_sub1, g_sub2, g_sub3, g_sub4, g_sub5 = st.columns([1.4, 1.4, 1.1, 1.0, 1.0])
+    g_chart_view = g_sub1.selectbox("Chart View", ["⚡ Abhi Chart", "📺 TradingView 60fps Live", "🔀 Both Charts"], index=0, key="g_cv")
+    custom_g = g_sub2.text_input("Custom Symbol", placeholder="TSLA, EURUSD=X").strip().upper()
     if custom_g:
         st.session_state.global_label = custom_g
         st.session_state.global_ticker = custom_g
-    min_pts_target = g_sub2.number_input("Min Move Filter (Points)", min_value=0.0, value=50.0, step=10.0)
-    leverage = g_sub3.number_input(f"Leverage ({cat_info['max_leverage']})", min_value=1, max_value=500, value=cat_info["default_lev"], step=5)
-    margin_cap = g_sub4.number_input("Margin (₹ / $)", min_value=100, value=10000, step=1000)
+    min_pts_target = g_sub3.number_input("Min Pts", min_value=0.0, value=50.0, step=10.0)
+    leverage = g_sub4.number_input(f"Lev ({cat_info['max_leverage'][:9]})", min_value=1, max_value=500, value=cat_info["default_lev"], step=5)
+    margin_cap = g_sub5.number_input("Margin", min_value=100, value=10000, step=1000)
+
+    with st.expander("🏆 Auto-Analyze Category & Show Best Ready Trade", expanded=False):
+        if st.button("🔍 Scan Best Setup in This Category", type="primary", key="scan_m3"):
+            st.session_state["m3_scan"] = scan_best_setups(asset_dict, g_interval, g_period, mode="playlist")
+        if st.session_state.get("m3_scan"):
+            best = st.session_state["m3_scan"][0]
+            st.success(f"**Best Ready Trade:** {best['Live']} **{best['Name']}** — **{best['Signal']}** | Entry: `{best['Entry']}` | SL: `{best['SL']}` | TP: `{best['TP']}`")
+            st.dataframe(pd.DataFrame(st.session_state["m3_scan"]), use_container_width=True)
 
     def render_global_terminal() -> None:
         ticker = st.session_state.global_ticker
         label = st.session_state.global_label
         df = fetch_ohlcv(ticker, g_interval, g_period)
+        if g_interval == "1m": df = df.tail(150)
         if df.empty:
             st.warning(f"No live data returned for `{ticker}` on `{g_interval}` right now.")
             return
@@ -2447,7 +2542,17 @@ else:
                 unsafe_allow_html=True,
             )
 
-        render_tradingview_chart(smc, is_mobile, show_ob=False, show_fvg=False, show_sweeps=False, show_structure=False, show_ema=show_ema, binary_mode=False)
+        ck3 = f"m3_{ticker}_{g_interval}"
+        if "Both" in g_chart_view:
+            c_a, c_b = (st.container(), st.container()) if is_mobile else st.columns(2)
+            with c_a:
+                render_tradingview_chart(smc, is_mobile, show_ob=False, show_fvg=False, show_sweeps=False, show_structure=False, show_ema=show_ema, binary_mode=False, chart_key=ck3)
+            with c_b:
+                render_tradingview_live_widget(ticker, is_mobile)
+        elif "60fps" in g_chart_view:
+            render_tradingview_live_widget(ticker, is_mobile)
+        else:
+            render_tradingview_chart(smc, is_mobile, show_ob=False, show_fvg=False, show_sweeps=False, show_structure=False, show_ema=show_ema, binary_mode=False, chart_key=ck3)
 
         with st.expander("📰 Global & Derivatives Market News", expanded=True):
             bull_c = sum(1 for n in news_items if n["sentiment"] == "Bullish")
