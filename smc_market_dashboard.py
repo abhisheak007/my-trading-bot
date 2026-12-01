@@ -472,6 +472,7 @@ def scan_best_setups(assets_dict: dict, interval: str, period: str, mode: str = 
                     "Name": name,
                     "Ticker": ticker,
                     "Live": "🟢" if is_live else "🔴",
+                    "Trend": res["price_action"].get("primary_trend", "↔️ SIDEWAYS"),
                     "Signal": sig["call_put"],
                     "Strength %": f"{sig.get('strength_pct', 50)}% ({sig.get('strength_label', 'MODERATE')})",
                     "Score": sig.get("strength_pct", 50),
@@ -715,10 +716,46 @@ def detect_price_action(df: pd.DataFrame) -> dict:
             pattern = "Inside Bar (Breakout Pending)"
             signal = "WATCH BREAKOUT"
 
+    # Primary Trend ("Trend is Your Friend"): EMA20/50 + Slope + Recent Price Position
+    e20_prev = float(ema20.iloc[-6]) if len(ema20) >= 6 else e20
+    e50_prev = float(ema50.iloc[-6]) if len(ema50) >= 6 else e50
+    slope_up = e20 > e20_prev and e50 >= e50_prev
+    slope_dn = e20 < e20_prev and e50 <= e50_prev
+    if last_c > e20 and e20 > e50 and slope_up:
+        primary_trend = "📈 UPTREND"
+        trend_dir = "UP"
+    elif last_c < e20 and e20 < e50 and slope_dn:
+        primary_trend = "📉 DOWNTREND"
+        trend_dir = "DOWN"
+    elif last_c > e50 and e20 >= e50:
+        primary_trend = "📈 UPTREND"
+        trend_dir = "UP"
+    elif last_c < e50 and e20 <= e50:
+        primary_trend = "📉 DOWNTREND"
+        trend_dir = "DOWN"
+    else:
+        primary_trend = "↔️ SIDEWAYS"
+        trend_dir = "SIDEWAYS"
+
+    # Latest candle Body Ratio
+    o_c = float(df["Open"].iloc[-1])
+    h_c = float(df["High"].iloc[-1])
+    l_c = float(df["Low"].iloc[-1])
+    c_c = float(df["Close"].iloc[-1])
+    rng_c = max(h_c - l_c, 1e-9)
+    b_c = abs(c_c - o_c)
+    w_c = max(rng_c - b_c, 1e-9)
+    body_ratio_pct = round(b_c / rng_c * 100.0, 1)
+    body_wick_ratio = round(b_c / w_c, 2)
+
     return {
         "ema20": round(e20, 5),
         "ema50": round(e50, 5),
         "ema_trend": ema_trend,
+        "primary_trend": primary_trend,
+        "trend_dir": trend_dir,
+        "body_ratio_pct": body_ratio_pct,
+        "body_wick_ratio": body_wick_ratio,
         "pattern": pattern,
         "signal": signal,
         "ema20_series": ema20,
@@ -912,6 +949,8 @@ def detect_binary_psychology(df: pd.DataFrame) -> dict:
     body_pct = round(body_last / rng_last * 100.0, 1)
     upper_wick_pct = round(upper_w / rng_last * 100.0, 1)
     lower_wick_pct = round(lower_w / rng_last * 100.0, 1)
+    total_wick = max(upper_w + lower_w, 1e-9)
+    body_wick_ratio = round(body_last / total_wick, 2)
 
     if lower_wick_pct >= 42.0 and c_last >= o_last:
         candle_pressure = "Strong Buyer Rejection (Lower Wick)"
@@ -957,6 +996,7 @@ def detect_binary_psychology(df: pd.DataFrame) -> dict:
         "second_candle": second_candle,
         "shorts_signal": shorts_signal,
         "body_pct": body_pct,
+        "body_wick_ratio": body_wick_ratio,
         "upper_wick_pct": upper_wick_pct,
         "lower_wick_pct": lower_wick_pct,
         "candle_pressure": candle_pressure,
@@ -1514,10 +1554,28 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
         put_score += 1
         put_reasons.append("Resistance Rejection Zone")
 
+    # Trend is Your Friend: boost with-trend trades, penalize counter-trend
+    t_dir = pa.get("trend_dir", "SIDEWAYS")
+    trend_note = "Sideways (Neutral)"
+    trend_bonus = 0
+    if t_dir == "UP":
+        call_score += 2
+        call_reasons.append("Trend is Friend (Uptrend CALL)")
+    elif t_dir == "DOWN":
+        put_score += 2
+        put_reasons.append("Trend is Friend (Downtrend PUT)")
+
     lean_side = "CALL" if call_score >= put_score else "PUT"
+    if (t_dir == "UP" and lean_side == "CALL") or (t_dir == "DOWN" and lean_side == "PUT"):
+        trend_bonus = 8
+        trend_note = f"✅ With Trend ({pa.get('primary_trend', t_dir)})"
+    elif t_dir in ("UP", "DOWN"):
+        trend_bonus = -7
+        trend_note = f"⚠️ Counter-Trend ({pa.get('primary_trend', t_dir)})"
+
     win_score = max(call_score, put_score)
     score_gap = abs(call_score - put_score)
-    raw_strength = min(98, max(35, 42 + win_score * 5 + score_gap * 4))
+    raw_strength = min(98, max(32, 42 + win_score * 5 + score_gap * 4 + trend_bonus))
 
     def _tier(pct: int, side_lbl: str) -> str:
         if pct >= 80:
@@ -1535,7 +1593,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "lean_side": lean_side,
             "strength_pct": 28,
             "strength_label": "🛑 WEAK / AVOID",
-            "confidence": 1,
+            "confidence": 1, "trend_note": trend_note,
             "reasons": ["Stuck linear R-G-R-G chop detected"],
         }
     elif bin_psych["is_exhaustion"]:
@@ -1545,7 +1603,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "lean_side": lean_side,
             "strength_pct": 32,
             "strength_label": "🛑 WEAK / AVOID",
-            "confidence": 1,
+            "confidence": 1, "trend_note": trend_note,
             "reasons": ["Abnormally large shaved exhaustion candle"],
         }
     elif bin_psych.get("is_abnormal_wick"):
@@ -1555,7 +1613,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "lean_side": lean_side,
             "strength_pct": 30,
             "strength_label": "🛑 WEAK / AVOID",
-            "confidence": 1,
+            "confidence": 1, "trend_note": trend_note,
             "reasons": ["Excessive 3x+ wicks indicate unstable price"],
         }
     elif call_score >= 3 and call_score > put_score:
@@ -1565,7 +1623,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "lean_side": "CALL",
             "strength_pct": raw_strength,
             "strength_label": _tier(raw_strength, "CALL"),
-            "confidence": min(5, call_score),
+            "confidence": min(5, call_score), "trend_note": trend_note,
             "reasons": call_reasons,
         }
     elif put_score >= 3 and put_score > call_score:
@@ -1575,7 +1633,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "lean_side": "PUT",
             "strength_pct": raw_strength,
             "strength_label": _tier(raw_strength, "PUT"),
-            "confidence": min(5, put_score),
+            "confidence": min(5, put_score), "trend_note": trend_note,
             "reasons": put_reasons,
         }
     else:
@@ -1585,7 +1643,7 @@ def detect_smc(df: pd.DataFrame, swing_lookback: int = 5, rr_min: float = 2.0, a
             "lean_side": lean_side,
             "strength_pct": min(54, raw_strength),
             "strength_label": "⚠️ MODERATE / WAIT",
-            "confidence": max(call_score, put_score),
+            "confidence": max(call_score, put_score), "trend_note": trend_note,
             "reasons": call_reasons if call_score >= put_score else put_reasons,
         }
 
@@ -1653,6 +1711,24 @@ def render_tradingview_live_widget(ticker: str, is_mobile: bool, is_maximized: b
     components.html(widget_html, height=h + 10, scrolling=False)
 
 
+def render_heatcharting_widget(label: str, is_mobile: bool, is_maximized: bool = False) -> None:
+    h = (640 if is_mobile else 820) if is_maximized else (440 if is_mobile else 580)
+    st.markdown(
+        f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;'>"
+        f"<span style='font-size:12px;color:#0B2545;font-weight:600;'>🔥 HeatCharting Free Order Flow &amp; Charts ({label})</span>"
+        f"<a href='https://heatcharting.com/chart' target='_blank' style='font-size:12px;font-weight:700;color:#1D63DC;text-decoration:none;'>🚀 Open HeatCharting Fullscreen ↗</a>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+    hc_html = f"""
+    <iframe src="https://heatcharting.com/chart"
+            style="width:100%;height:{h}px;border:1px solid #DCE6F5;border-radius:10px;background:#FFFFFF;"
+            allow="fullscreen; clipboard-read; clipboard-write">
+    </iframe>
+    """
+    components.html(hc_html, height=h + 12, scrolling=False)
+
+
 # ---------------------------------------------------------------------------
 # TradingView Chart with Auto-Shaded OB/FVG Rectangles & 2-Click Rectangle Tool
 # ---------------------------------------------------------------------------
@@ -1701,14 +1777,13 @@ def render_tradingview_chart(
     auto_rects = []
     if show_ob:
         for ob in [o for o in smc["order_blocks"] if not o["mitigated"]][-3:]:
-            is_bull = "Bullish" in ob["type"]
             auto_rects.append({
                 "t1": int(ob["start"].timestamp()),
                 "t2": last_t_sec,
                 "p1": round(ob["top"], decimals),
                 "p2": round(ob["bottom"], decimals),
-                "fill": "rgba(5, 150, 105, 0.16)" if is_bull else "rgba(220, 38, 38, 0.16)",
-                "stroke": "#059669" if is_bull else "#DC2626",
+                "fill": "rgba(220, 38, 38, 0.18)",
+                "stroke": "rgba(220, 38, 38, 0.65)",
                 "label": ob["type"],
             })
     if show_fvg:
@@ -1731,7 +1806,7 @@ def render_tradingview_chart(
             markers.append({
                 "time": int(ev["time"].timestamp()),
                 "position": "aboveBar" if is_bull else "belowBar",
-                "color": "#1D63DC" if ev["label"] == "BOS" else "#7C3AED",
+                "color": "#1D63DC" if ev["label"] == "BOS" else "#EAB308",
                 "shape": "arrowUp" if is_bull else "arrowDown",
                 "text": ev["label"],
             })
@@ -1816,6 +1891,24 @@ def render_tradingview_chart(
     markers.sort(key=lambda m: m["time"])
 
     price_lines = []
+    if show_structure:
+        for ev in smc["structure_events"][-4:]:
+            if ev["label"] == "CHoCH":
+                price_lines.append({
+                    "price": round(float(ev["price"]), decimals),
+                    "color": "rgba(234, 179, 8, 0.72)",
+                    "lineWidth": 2,
+                    "lineStyle": 0,
+                    "title": f"CHoCH ({ev['direction']})",
+                })
+            else:
+                price_lines.append({
+                    "price": round(float(ev["price"]), decimals),
+                    "color": "rgba(29, 99, 220, 0.68)",
+                    "lineWidth": 2,
+                    "lineStyle": 0,
+                    "title": f"BOS ({ev['direction']})",
+                })
     roadmap = smc["roadmap"]
     if binary_mode:
         bp = smc["binary_psychology"]
@@ -2220,7 +2313,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
     mc1, mc2, mc3, mc4 = st.columns([2.0, 1.0, 1.5, 0.9])
     sel_stock_name = mc1.selectbox("Select Market / Stock", list(stock_choices.keys()), label_visibility="collapsed")
     interval = mc2.selectbox("Timeframe", ["1m", "5m", "15m", "1h"], index=1, label_visibility="collapsed")
-    m1_chart_view = mc3.selectbox("Chart View", ["⚡ Abhi SMC Chart", "📺 TradingView 60fps Live", "🔀 Both Charts"], index=0, label_visibility="collapsed")
+    m1_chart_view = mc3.selectbox("Chart View", ["⚡ Abhi SMC Chart", "🔥 HeatCharting Live (Free)", "📺 TradingView 60fps Live", "🔀 Both (SMC + HeatCharting)", "🔀 Both (SMC + TradingView)"], index=0, label_visibility="collapsed")
     with mc4:
         if st.button("🔄 Refresh", use_container_width=True):
             st.cache_data.clear()
@@ -2271,7 +2364,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
             m1, m2, m3, m4 = st.columns(4)
             m1.metric(f"{label} ({ticker})", f"{last_price:,.2f}", f"{delta:+,.2f}")
             m2.metric("Market Status", mkt_status)
-            m3.metric("Order Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
+            m3.metric("Primary Trend", f"{pa.get('primary_trend', smc['trend'])}")
             m4.metric("Price Action", f"{pa['signal']} ({pa['pattern']})")
 
         setup = smc["setup"]
@@ -2294,7 +2387,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
             st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share Update on WhatsApp</a>', unsafe_allow_html=True)
 
         st.markdown(
-            f"<div class='pa-card'><b>📊 Price Action Strategy:</b> <b>{pa['signal']}</b> "
+            f"<div class='pa-card'><b>📊 Price Action &amp; Trend:</b> <b>{pa.get('primary_trend', '↔️ SIDEWAYS')}</b> | <b>{pa['signal']}</b> | Body Ratio: <code>{pa.get('body_ratio_pct', 0)}% ({pa.get('body_wick_ratio', 0)}x)</code> "
             f"&nbsp;|&nbsp; Candle Pattern: <b>{pa['pattern']}</b> "
             f"&nbsp;|&nbsp; Trend: <b>{pa['ema_trend']}</b> "
             f"(EMA20: <code>{pa['ema20']:,.2f}</code> | EMA50: <code>{pa['ema50']:,.2f}</code>)</div>",
@@ -2349,7 +2442,12 @@ if app_mode == "📈 Stocks & SMC Terminal":
             with c_a:
                 render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck, is_maximized=is_max)
             with c_b:
-                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
+                if "HeatCharting" in m1_chart_view:
+                    render_heatcharting_widget(label, is_mobile, is_maximized=is_max)
+                else:
+                    render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
+        elif "HeatCharting" in m1_chart_view:
+            render_heatcharting_widget(label, is_mobile, is_maximized=is_max)
         elif "60fps" in m1_chart_view:
             render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max)
         else:
@@ -2430,7 +2528,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
     sel_bin_cat = bc1.selectbox("Binary Category", bin_cats)
     bin_dict = BINARY_ASSETS_BY_CAT[sel_bin_cat]
     sel_bin_name = bc2.selectbox("Select Binary Asset", list(bin_dict.keys()))
-    chart_engine = bc3.selectbox("Chart View", ["🔀 Both (SMC + 60fps Live)", "⚡ Abhi SMC Chart", "📺 TradingView 60fps Live"], index=0, label_visibility="collapsed")
+    chart_engine = bc3.selectbox("Chart View", ["🔀 Both (SMC + HeatCharting)", "🔀 Both (SMC + 60fps Live)", "⚡ Abhi SMC Chart", "🔥 HeatCharting Live (Free)", "📺 TradingView 60fps Live"], index=0, label_visibility="collapsed")
     with bc4:
         if st.button("🔄 Refresh 1m", use_container_width=True):
             st.cache_data.clear()
@@ -2474,13 +2572,13 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
             k2.metric("Market Status", mkt_status)
             k3, k4 = st.columns(2)
             k3.metric("Next 1m Candle", f"{sec_left}s")
-            k4.metric("1m Flow", smc["trend"])
+            k4.metric("Primary Trend", pa.get("primary_trend", smc["trend"]))
         else:
             k1, k2, k3, k4 = st.columns(4)
             k1.metric(f"{label} ({ticker} • 1m)", f"{last_price:,.5f}", f"{delta:+,.5f}")
             k2.metric("Market Status", mkt_status)
             k3.metric("Next 1m Candle In", f"{sec_left} sec")
-            k4.metric("1m Flow & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
+            k4.metric("Primary Trend (1m)", f"{pa.get('primary_trend', smc['trend'])}")
 
         # Binary Next-Candle Move & Strength % Banner (NO Entry/SL)
         wa_bin_url = build_binary_whatsapp_url(label, ticker, last_price, bin_sig, pa)
@@ -2492,7 +2590,8 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
             icon = "🟢" if bin_sig["side"] == "CALL" else ("🔴" if bin_sig["side"] == "PUT" else "⏳")
             st.markdown(
                 f"<div class='{card_cls}'><b>{icon} {bin_sig['call_put']}</b> "
-                f"&nbsp;|&nbsp; Next Candle Strength: <b>{strength_pct}% ({strength_lbl})</b><br>"
+                f"&nbsp;|&nbsp; Next Candle Strength: <b>{strength_pct}% ({strength_lbl})</b> "
+                f"&nbsp;|&nbsp; <b>{bin_sig.get('trend_note', pa.get('primary_trend', ''))}</b><br>"
                 f"📌 <b>SMC + Candle Confluence:</b> {', '.join(bin_sig['reasons']) if bin_sig['reasons'] else 'Waiting for clean 1m setup'}</div>",
                 unsafe_allow_html=True,
             )
@@ -2503,7 +2602,8 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
         bp = smc["binary_psychology"]
         ex_text = "⚠️ Exhaustion Candle (Avoid!)" if bp["is_exhaustion"] else "✅ Normal Candle Size"
         st.markdown(
-            f"<div class='pa-card'><b>🔬 Advanced Candle Reading:</b> Body <code>{bp.get('body_pct', 0)}%</code> | "
+            f"<div class='pa-card'><b>🔬 Advanced Candle Reading:</b> <b>Body Ratio:</b> <code>{bp.get('body_pct', 0)}%</code> "
+            f"(<code>{bp.get('body_wick_ratio', 0)}x</code> vs Wicks) | "
             f"Upper Wick <code>{bp.get('upper_wick_pct', 0)}%</code> | Lower Wick <code>{bp.get('lower_wick_pct', 0)}%</code> | "
             f"<b>{bp.get('candle_pressure', 'Balanced')}</b><br>"
             f"⚡ <b>Momentum:</b> {bp.get('momentum_dir', 'Flat')} &nbsp;|&nbsp; 📍 <b>S&amp;R:</b> {bp.get('snr_pos', 'Mid-Range')} &nbsp;|&nbsp; "
@@ -2542,19 +2642,28 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
             st.rerun()
         is_max_b = st.session_state.chart_maximized
         if "Both" in chart_engine:
+            use_hc = "HeatCharting" in chart_engine
             if is_mobile or is_max_b:
                 st.caption("⚡ Abhi SMC + Transparent Ghost Next Candle (1m)")
                 render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
-                st.caption("📺 TradingView 60fps Live Stream (1m)")
-                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
+                if use_hc:
+                    render_heatcharting_widget(label, is_mobile, is_maximized=is_max_b)
+                else:
+                    st.caption("📺 TradingView 60fps Live Stream (1m)")
+                    render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
             else:
                 col_smc_c, col_tv_c = st.columns(2)
                 with col_smc_c:
                     st.caption("⚡ Abhi SMC + OB/FVG Rectangles + Transparent Ghost Next Candle")
                     render_tradingview_chart(smc, False, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=True, chart_key=f"m2_{ticker}_1m", is_maximized=is_max_b)
                 with col_tv_c:
-                    st.caption("📺 TradingView 60fps Live Tick Stream (1m)")
-                    render_tradingview_live_widget(ticker, False, is_maximized=is_max_b)
+                    if use_hc:
+                        render_heatcharting_widget(label, False, is_maximized=is_max_b)
+                    else:
+                        st.caption("📺 TradingView 60fps Live Tick Stream (1m)")
+                        render_tradingview_live_widget(ticker, False, is_maximized=is_max_b)
+        elif "HeatCharting" in chart_engine:
+            render_heatcharting_widget(label, is_mobile, is_maximized=is_max_b)
         elif "TradingView 60fps" in chart_engine:
             render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_b)
         else:
@@ -2599,7 +2708,7 @@ else:
             st.cache_data.clear()
 
     g_sub1, g_sub2, g_sub3, g_sub4, g_sub5 = st.columns([1.4, 1.4, 1.1, 1.0, 1.0])
-    g_chart_view = g_sub1.selectbox("Chart View", ["⚡ Abhi Chart", "📺 TradingView 60fps Live", "🔀 Both Charts"], index=0, key="g_cv")
+    g_chart_view = g_sub1.selectbox("Chart View", ["⚡ Abhi Chart", "🔥 HeatCharting Live (Free)", "📺 TradingView 60fps Live", "🔀 Both (SMC + HeatCharting)", "🔀 Both (SMC + TradingView)"], index=0, key="g_cv")
     custom_g = g_sub2.text_input("Custom Symbol", placeholder="TSLA, EURUSD=X").strip().upper()
     if custom_g:
         st.session_state.global_label = custom_g
@@ -2650,7 +2759,7 @@ else:
             k1, k2, k3, k4 = st.columns(4)
             k1.metric(f"{label} ({ticker})", f"{last_price:,.4f}{inr_str}", f"{delta:+,.4f}")
             k2.metric("Market Status", mkt_status)
-            k3.metric("Valid 50% BOS & Zone", f"{smc['trend']} | {smc['zone'].split()[0]}")
+            k3.metric("Primary Trend & BOS", f"{pa.get('primary_trend', smc['trend'])} | {smc['trend']}")
             k4.metric(f"Leveraged Exposure ({leverage}x)", f"{buying_power:,.0f}")
 
         setup = smc["setup"]
@@ -2670,7 +2779,7 @@ else:
             st.info("⏳ Market is Sideways or waiting for a Valid 50% Retracement BOS + 4-Rule Order Block (Sweep + FVG + Unmitigated).")
 
         st.markdown(
-            f"<div class='pa-card'><b>📊 Price Action Strategy:</b> <b>{pa['signal']}</b> "
+            f"<div class='pa-card'><b>📊 Price Action &amp; Trend:</b> <b>{pa.get('primary_trend', '↔️ SIDEWAYS')}</b> | <b>{pa['signal']}</b> | Body Ratio: <code>{pa.get('body_ratio_pct', 0)}% ({pa.get('body_wick_ratio', 0)}x)</code> "
             f"&nbsp;|&nbsp; Pattern: <b>{pa['pattern']}</b> &nbsp;|&nbsp; <b>{pa['ema_trend']}</b> "
             f"(EMA20: <code>{pa['ema20']:,.4f}</code> | EMA50: <code>{pa['ema50']:,.4f}</code>)</div>",
             unsafe_allow_html=True,
@@ -2719,7 +2828,12 @@ else:
             with c_a:
                 render_tradingview_chart(smc, is_mobile, show_ob, show_fvg, show_sweeps, show_structure, show_ema, binary_mode=False, chart_key=ck3, is_maximized=is_max_g)
             with c_b:
-                render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
+                if "HeatCharting" in g_chart_view:
+                    render_heatcharting_widget(label, is_mobile, is_maximized=is_max_g)
+                else:
+                    render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
+        elif "HeatCharting" in g_chart_view:
+            render_heatcharting_widget(label, is_mobile, is_maximized=is_max_g)
         elif "60fps" in g_chart_view:
             render_tradingview_live_widget(ticker, is_mobile, is_maximized=is_max_g)
         else:
