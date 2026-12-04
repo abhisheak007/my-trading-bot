@@ -381,6 +381,46 @@ def call_gemini_text(prompt: str, api_key: str) -> str:
     return f"Gemini unavailable: {last_err}"
 
 
+def call_freellmapi_text(prompt: str, api_key: str, base_url: str = "http://127.0.0.1:31415/v1") -> str:
+    clean_base = (base_url or "http://127.0.0.1:31415/v1").strip().rstrip("/")
+    endpoint = clean_base if clean_base.endswith("/chat/completions") else f"{clean_base}/chat/completions"
+    payload = json.dumps({
+        "model": "auto",
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 400,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=payload,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key.strip()}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return f"[FreeLLMAPI] {data['choices'][0]['message']['content']}"
+
+
+def call_ai_router(
+    prompt: str,
+    gemini_key: str,
+    ai_provider: str = "Auto (FreeLLMAPI -> Gemini)",
+    free_key: str = "",
+    free_url: str = "http://127.0.0.1:31415/v1",
+) -> str:
+    errs = []
+    if ("FreeLLMAPI" in ai_provider or "Auto" in ai_provider) and free_key.strip():
+        try:
+            return call_freellmapi_text(prompt, free_key, free_url)
+        except Exception as err:
+            errs.append(f"FreeLLMAPI: {err}")
+    if ("Gemini" in ai_provider or "Auto" in ai_provider) and gemini_key.strip():
+        res = call_gemini_text(prompt, gemini_key)
+        if not res.startswith("Gemini unavailable:"):
+            return res
+        errs.append(res)
+    return "AI unavailable: " + (" | ".join(errs) if errs else "Add a FreeLLMAPI or Gemini API key in the sidebar.")
+
+
 # ---------------------------------------------------------------------------
 # Data Fetching & On-Demand Gemini AI Analysis
 # ---------------------------------------------------------------------------
@@ -517,8 +557,16 @@ def fetch_news(ticker: str, feed_choice: str, limit: int = 10, fallback_query: s
     return items
 
 
-def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, api_key: str, lang_mode: str) -> str:
-    if not headlines_tuple or not api_key:
+def summarize_news_with_gemini(
+    headlines_tuple: tuple[str, ...],
+    ticker: str,
+    api_key: str,
+    lang_mode: str,
+    ai_provider: str = "Auto (FreeLLMAPI -> Gemini)",
+    free_key: str = "",
+    free_url: str = "http://127.0.0.1:31415/v1",
+) -> str:
+    if not headlines_tuple or (not api_key and not free_key):
         return ""
     headlines = "\n".join(f"- {h}" for h in headlines_tuple[:10])
     lang_instruction = (
@@ -531,7 +579,7 @@ def summarize_news_with_gemini(headlines_tuple: tuple[str, ...], ticker: str, ap
         f"Summarize the main market drivers and overall short-term bias (Bullish, Bearish, or Neutral) "
         f"for {ticker} in 3 short bullet points based strictly on these headlines:\n{headlines}"
     )
-    return call_gemini_text(prompt, api_key)
+    return call_ai_router(prompt, api_key, ai_provider, free_key, free_url)
 
 
 def format_recent_candles(df: pd.DataFrame, n: int = 10) -> str:
@@ -590,8 +638,11 @@ def analyze_upcoming_market_with_gemini(
     lang_mode: str,
     is_binary: bool = False,
     recent_candles_str: str = "",
+    ai_provider: str = "Auto (FreeLLMAPI -> Gemini)",
+    free_key: str = "",
+    free_url: str = "http://127.0.0.1:31415/v1",
 ) -> str:
-    if not api_key:
+    if not api_key and not free_key:
         return ""
     lang_instruction = (
         "Reply in simple Telugu-English mix (Tenglish using English letters)."
@@ -600,12 +651,12 @@ def analyze_upcoming_market_with_gemini(
     )
     if is_binary:
         prompt = (
-            f"You are an expert Smart Money Concepts (SMC) & 1-Minute Binary Candle Psychology analyst. {lang_instruction}\n"
-            f"Do NOT include entry price or stop-loss points. Use ONLY SMC and Candle Psychology in 4 crisp lines:\n"
-            f"1. Next 1m Candle Move: CALL (Higher) / PUT (Lower) / WAIT + Strength % (0-100%)\n"
-            f"2. Candle Pressure & Rejection: body strength, wick rejection, momentum, S&R position\n"
-            f"3. SMC + Price Action Reason: Order Block, FVG, Sweep/IDM, BOS/CHoCH, 20/50 EMA\n"
-            f"4. Caution / Chop Warning.\n\n"
+            f"You are an expert 1-Minute Binary analyst using ONLY the Trading Queen (@Tradingofficialqueen) strategy. {lang_instruction}\n"
+            f"Apply ONLY Trading Queen rules (Uptrend HH/HL Support 3rd touch, Downtrend LH/LL Resistance 3rd touch, MSS Shift, Stuck R-G-R-G Avoid, Target Open vs Fulfilled, Pure Doji 1st Breakout, Hammer/2x Hammer, 3-Candle Ice Cream, FFLC, Tailless, Exhaustion/3x+ Wick Avoid) in 4 crisp lines:\n"
+            f"1. Next 1m Move & Winning %: CALL / PUT / WAIT + Trade Winning Chance (0-100%)\n"
+            f"2. Trading Queen Pattern & Target: exact candle pattern, Body Ratio, and Target Open/Fulfilled\n"
+            f"3. Market Structure & S&R: Uptrend/Downtrend/MSS + 3rd Touch or Rejection\n"
+            f"4. Caution / Skip Filter.\n\n"
             f"Asset: {label} ({ticker}) | 1m Price: {last_price}\n"
             f"Order Flow: {trend} | Zone: {zone} | Price Action: {pa_summary}\n"
             f"Last 10 Candles: {recent_candles_str}\n"
@@ -627,7 +678,7 @@ def analyze_upcoming_market_with_gemini(
             f"SMC Context: {roadmap_json}\n"
             f"Headlines:\n{headlines}"
         )
-    return call_gemini_text(prompt, api_key)
+    return call_ai_router(prompt, api_key, ai_provider, free_key, free_url)
 
 
 def build_whatsapp_share_url(label: str, ticker: str, interval: str, last_price: float, smc: dict) -> str:
@@ -2240,12 +2291,12 @@ def render_gemini_news_assistant(
         na1, na2 = st.columns([2, 3])
         with na1:
             if st.button("🤖 Analyze News Impact with Gemini AI", key=f"btn_{state_key}", use_container_width=True, type="primary"):
-                if not gemini_key:
+                if not gemini_key and not free_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 elif news_items:
                     headlines_t = tuple(n["title"] for n in news_items)
                     with st.spinner("Gemini AI is reading live market news..."):
-                        st.session_state[state_key] = summarize_news_with_gemini(headlines_t, f"{label} ({ticker})", gemini_key, news_lang)
+                        st.session_state[state_key] = summarize_news_with_gemini(headlines_t, f"{label} ({ticker})", gemini_key, news_lang, ai_provider, free_key, free_url)
                 else:
                     st.info("No live headlines found for this symbol right now.")
         with na2:
@@ -2339,9 +2390,12 @@ with st.sidebar:
     risk_pct = st.slider("Risk per Trade (%)", 0.5, 5.0, 1.0, 0.5)
 
     st.divider()
-    st.subheader("🤖 Gemini AI (On-Demand)")
+    st.subheader("🤖 AI Provider (On-Demand)")
+    ai_provider = st.selectbox("Select AI Engine", ["Auto (FreeLLMAPI -> Gemini)", "FreeLLMAPI (Local)", "Gemini API Only"])
     feed_choice = st.selectbox("News Feed", list(DEFAULT_RSS_FEEDS.keys()))
     news_lang = st.selectbox("AI Language", ["Tenglish (Telugu + English)", "English"])
+    free_key = st.text_input("FreeLLMAPI Key (Optional Local Router)", type="password", value="")
+    free_url = st.text_input("FreeLLMAPI Base URL", value="http://127.0.0.1:31415/v1")
     if has_global_key:
         st.success("✅ Gemini AI Ready for All Browsers (Secrets)")
         gemini_key = global_gemini_key
@@ -2452,7 +2506,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
         ai_col1, ai_col2 = st.columns([2, 3])
         with ai_col1:
             if st.button("🤖 Analyze Market with Gemini AI", use_container_width=True, type="primary"):
-                if not gemini_key:
+                if not gemini_key and not free_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
                     with st.spinner("Gemini AI is analyzing SMC + Price Action..."):
@@ -2462,7 +2516,7 @@ if app_mode == "📈 Stocks & SMC Terminal":
                         st.session_state.ai_trade_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, interval, round(last_price, 2), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], roadmap_str, headlines_t, gemini_key, news_lang,
-                            is_binary=False, recent_candles_str=format_recent_candles(df, 10),
+                            is_binary=False, recent_candles_str=format_recent_candles(df, 10), ai_provider=ai_provider, free_key=free_key, free_url=free_url,
                         )
         with ai_col2:
             if st.session_state.ai_trade_verdict and st.button("Clear AI Analysis"):
@@ -2540,13 +2594,13 @@ if app_mode == "📈 Stocks & SMC Terminal":
     with tab_news:
         news_items = fetch_news(st.session_state.active_ticker, feed_choice)
         if st.button("🤖 Summarize News with Gemini AI", type="primary"):
-            if not gemini_key:
+            if not gemini_key and not free_key:
                 st.warning("Save `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
             elif news_items:
                 headlines_t = tuple(n["title"] for n in news_items)
                 with st.spinner("Gemini AI is reading today's market news..."):
                     st.session_state.ai_news_summary = summarize_news_with_gemini(
-                        headlines_t, st.session_state.active_ticker, gemini_key, news_lang
+                        headlines_t, st.session_state.active_ticker, gemini_key, news_lang, ai_provider, free_key, free_url
                     )
         if st.session_state.ai_news_summary:
             st.success(st.session_state.ai_news_summary)
@@ -2658,7 +2712,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
         ai_b1, ai_b2 = st.columns([2, 3])
         with ai_b1:
             if st.button("🤖 Analyze 1m Binary Setup with Gemini AI", use_container_width=True, type="primary"):
-                if not gemini_key:
+                if not gemini_key and not free_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
                     with st.spinner("Gemini AI is analyzing 1m Binary setup..."):
@@ -2666,7 +2720,7 @@ elif app_mode == "⚡ Binary Trading (1m Expiry)":
                         st.session_state.ai_binary_verdict = analyze_upcoming_market_with_gemini(
                             label, ticker, "1m", round(last_price, 5), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], json.dumps(bin_sig), (), gemini_key, news_lang,
-                            is_binary=True, recent_candles_str=format_recent_candles(df, 10),
+                            is_binary=True, recent_candles_str=format_recent_candles(df, 10), ai_provider=ai_provider, free_key=free_key, free_url=free_url,
                         )
         with ai_b2:
             if st.session_state.ai_binary_verdict and st.button("Clear 1m AI Analysis"):
@@ -2828,7 +2882,7 @@ else:
         c_ai, c_wa = st.columns([2, 1.2])
         with c_ai:
             if st.button("🤖 Analyze SMC + Price Action with Gemini AI", key="g_ai_btn", use_container_width=True, type="primary"):
-                if not gemini_key:
+                if not gemini_key and not free_key:
                     st.warning("Add `GEMINI_API_KEY` in Streamlit Secrets or the sidebar first.")
                 else:
                     with st.spinner("Gemini AI is analyzing SMC + Price Action..."):
@@ -2837,7 +2891,7 @@ else:
                             label, ticker, g_interval, round(last_price, 4), smc["trend"], smc["zone"],
                             pa_summary, smc["live_candle_desc"], json.dumps({"setup": setup, "roadmap": roadmap}),
                             tuple(n["title"] for n in news_items), gemini_key, news_lang,
-                            is_binary=False, recent_candles_str=format_recent_candles(df, 10),
+                            is_binary=False, recent_candles_str=format_recent_candles(df, 10), ai_provider=ai_provider, free_key=free_key, free_url=free_url,
                         )
         with c_wa:
             st.markdown(f'<a class="wa-share-btn" href="{wa_url}" target="_blank">📲 Share on WhatsApp</a>', unsafe_allow_html=True)
